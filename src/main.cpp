@@ -43,7 +43,7 @@
 #error "V platformio.ini musi byt build_flags = -DELEGANTOTA_USE_ASYNC_WEBSERVER=1"
 #endif
 
-#define FW_VERSION "2.6.3"
+#define FW_VERSION "2.10.0"
 
 // ============ HARDWARE ============
 #define SDA_PIN 8
@@ -129,6 +129,33 @@ static const uint8_t pinMap[6][10] = {
   { 0,  1,  2,  3,  4,  5,  6,  7,  8,  9}
 };
 
+// Mapování výstupů: pro každý digitron (0–5) a číslici (0–9) výstup driverů 0–63
+// (0–31 driver digitronů 1–3, 32–63 driver 4–6), OUT_NONE = nezapojeno. Nastavení "omap".
+static constexpr uint8_t OUT_NONE = 0xFF;
+static constexpr int OMAP_N = 60;
+
+static void defaultOmap(uint8_t* m) {
+  for (int i = 0; i < 6; i++)
+    for (int d = 0; d < 10; d++) m[i * 10 + d] = pinMap[i][d] + (i < 3 ? 0 : 32);
+}
+
+// Starší nastavení "cmap" (fw 2.7–2.8): znak k = číslice svítící na k-té pozici pinMap.
+static bool cmapValid(const String& m) {
+  if (m.length() != 10) return false;
+  uint16_t seen = 0;
+  for (char c : m) {
+    if (c < '0' || c > '9') return false;
+    seen |= 1U << (c - '0');
+  }
+  return seen == 0x3FF;
+}
+
+static uint8_t gOutMap[OMAP_N];               // kopie cur.omap pro sestavení snímku
+// Dvojtečky: výstup pro dvojtečku HH:MM a MM:SS (OUT_NONE = nezapojeno)
+enum ColMode : uint8_t { COL_OFF = 0, COL_ON = 1, COL_BLINK = 2 };
+static uint8_t gColOut[2] = {OUT_NONE, OUT_NONE};
+static volatile bool gColonLit = false;       // nastavuje composeDisplay, jen při zobrazení času
+
 // ============ NASTAVENÍ ============
 struct Settings {
   // čas
@@ -171,6 +198,12 @@ struct Settings {
   bool     rtcOn   = true;         // osazený DS3231 (změna platí po restartu)
   String   otaUser = "";
   String   otaPass = "";
+  Settings() { defaultOmap(omap); }
+  uint8_t  omap[OMAP_N];             // mapování výstupů, viz defaultOmap
+  uint8_t  colOut[2] = {OUT_NONE, OUT_NONE};   // výstupy dvojteček
+  uint8_t  colMode = COL_BLINK;
+  uint16_t pwmFreq = PWM_FREQ;       // frekvence PWM jasu [Hz]
+  uint8_t  dimMode = 0;              // 0 = stmívání přes OE, 1 = přes VN pin
 };
 
 Settings cfg;                      // sdílená kopie (chráněná mutexem)
@@ -266,6 +299,7 @@ static bool minuteInWindow(uint16_t m, uint16_t from, uint16_t to) {
 //  DISPLEJ – posuvné registry
 // =====================================================================
 static int appliedDuty = -1;
+static uint16_t gPwmFreq = PWM_FREQ;          // frekvence PWM jasu (nastavení "pwmfreq")
 
 // Aktuální zapojení displeje (mění ho jen hlavní smyčka: nastavení nebo hledání zapojení)
 static uint8_t gClk = PIN_NONE, gDin1 = PIN_NONE, gDin2 = PIN_NONE, gOe = PIN_NONE, gStr = PIN_NONE;
@@ -276,7 +310,7 @@ static bool    pwmOn = false;                // PWM jasu je připojené na gOe
 static void pwmAttach() {
   if (gOe == PIN_NONE) return;
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-  ledcAttach(gOe, PWM_FREQ, PWM_RES);
+  ledcAttach(gOe, gPwmFreq, PWM_RES);
   if (appliedDuty >= 0) ledcWrite(gOe, appliedDuty);
 #else
   ledcAttachPin(gOe, PWM_CHANNEL);
@@ -398,11 +432,15 @@ namespace disp {
     for (int i = 0; i < 6; i++) {
       int v = d[i];
       if (v < 0 || v > 9) continue;
-      uint8_t bit = pinMap[i][v];
-      if (bit > 31) continue;
-      if (i < 3) f1 |= (1UL << bit);
-      else       f2 |= (1UL << bit);
+      const uint8_t o = gOutMap[i * 10 + v];
+      if (o < 32)      f1 |= (1UL << o);
+      else if (o < 64) f2 |= (1UL << (o - 32));
     }
+    if (gColonLit)
+      for (uint8_t o : gColOut) {
+        if (o < 32)      f1 |= (1UL << o);
+        else if (o < 64) f2 |= (1UL << (o - 32));
+      }
   }
 
   // Pošle snímek (f1 = driver digitronů 1–3, f2 = 4–6), pokud se změnil, nebo pokud uplynul čas obnovení.
@@ -430,22 +468,84 @@ namespace disp {
 //  JAS / VN
 // =====================================================================
 
+// Stmívání: přes OE (PWM na BL driverů) nebo přes VN pin (PWM na SHDN step-upu, OE pak trvale svítí).
+static constexpr int HV_PWM_CHANNEL = 2;      // jiný časovač než PWM_CHANNEL (kanály 0/1 sdílí časovač)
+static bool gDimHv = false;                   // true = stmívá se přes VN pin
+static int  hvOnDuty = PWM_MAX;               // podíl "VN zapnutý" 0..PWM_MAX
+static bool hvPwmAttached = false;
+static int  hvApplied = -1;
+static uint8_t gPwr = PIN_NONE;
+static bool    gPwrHigh = true;
+
 void pwmInit() {
 #if ESP_ARDUINO_VERSION_MAJOR < 3
-  ledcSetup(PWM_CHANNEL, PWM_FREQ, PWM_RES);   // pin se připojí v setDisplayPins
+  ledcSetup(PWM_CHANNEL, gPwmFreq, PWM_RES);   // pin se připojí v setDisplayPins
+  ledcSetup(HV_PWM_CHANNEL, gPwmFreq, PWM_RES);
 #endif
 }
 
+static void hvPwmDetach() {
+  if (!hvPwmAttached) return;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcDetach(gPwr);
+#else
+  ledcDetachPin(gPwr);
+#endif
+  hvPwmAttached = false;
+  pinMode(gPwr, OUTPUT);
+}
+
+// Nastaví pin VN podle stavu (zapnuto/vypnuto) a při stmívání přes VN i podle jasu.
+static void hvOutput() {
+  if (gPwr == PIN_NONE) return;
+  const bool on = hvApplied == 1;
+  if (on && gDimHv && hvOnDuty < PWM_MAX) {
+    const int d = gPwrHigh ? hvOnDuty : PWM_MAX - hvOnDuty;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+    if (!hvPwmAttached) { ledcAttach(gPwr, gPwmFreq, PWM_RES); hvPwmAttached = true; }
+    ledcWrite(gPwr, d);
+#else
+    if (!hvPwmAttached) { ledcAttachPin(gPwr, HV_PWM_CHANNEL); hvPwmAttached = true; }
+    ledcWrite(HV_PWM_CHANNEL, d);
+#endif
+  } else {
+    hvPwmDetach();
+    digitalWrite(gPwr, on == gPwrHigh ? HIGH : LOW);
+  }
+}
+
+void setPwmFreq(uint16_t f) {
+  if (f == gPwmFreq) return;
+  gPwmFreq = f;
+#if ESP_ARDUINO_VERSION_MAJOR >= 3
+  if (pwmOn) { ledcChangeFrequency(gOe, f, PWM_RES); if (appliedDuty >= 0) ledcWrite(gOe, appliedDuty); }
+  if (hvPwmAttached) ledcChangeFrequency(gPwr, f, PWM_RES);
+#else
+  ledcChangeFrequency(PWM_CHANNEL, f, PWM_RES);
+  if (appliedDuty >= 0) ledcWrite(PWM_CHANNEL, appliedDuty);
+  ledcChangeFrequency(HV_PWM_CHANNEL, f, PWM_RES);
+#endif
+  hvOutput();
+}
+
+static int lastBrightPct = -1;
+
 void applyBrightness(uint8_t pct) {
   if (pct > 100) pct = 100;
+  curBrightness = pct;
+  if (pct == lastBrightPct) return;
+  lastBrightPct = pct;
   int on = 0;
   if (pct > 0) {
     float lin = powf(pct / 100.0f, BRIGHT_GAMMA);
     on = (int)lroundf(lin * PWM_MAX);
     if (on < 1) on = 1;
   }
-  int duty = PWM_MAX - on;                 // OE aktivní v LOW (jako ve fw 1.x)
-  curBrightness = pct;
+  int oeOn = on;
+  if (gDimHv) { hvOnDuty = on; oeOn = pct > 0 ? PWM_MAX : 0; }   // OE naplno, 0 % = zhasnout i přes OE
+  else hvOnDuty = PWM_MAX;
+  hvOutput();
+  int duty = PWM_MAX - oeOn;               // OE aktivní v LOW (jako ve fw 1.x)
   if (duty == appliedDuty) return;
   appliedDuty = duty;
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
@@ -455,28 +555,31 @@ void applyBrightness(uint8_t pct) {
 #endif
 }
 
-static int hvApplied = -1;
-static uint8_t gPwr = PIN_NONE;
-static bool    gPwrHigh = true;
-
-static void pwrWrite(bool on) {
-  if (gPwr != PIN_NONE) digitalWrite(gPwr, on == gPwrHigh ? HIGH : LOW);
+void setDimHv(bool hv) {
+  if (hv == gDimHv) return;
+  gDimHv = hv;
+  lastBrightPct = -1;                      // přepočítat při dalším applyBrightness
+  applyBrightness(curBrightness);
 }
 
 void applyHv(bool on) {
   hvOn = on;
   if (hvApplied == (int)on) return;
   hvApplied = on;
-  pwrWrite(on);
+  hvOutput();
 }
 
 // Přesune VN zdroj na jiný pin (PIN_NONE = nezapojený) nebo změní jeho polaritu.
 // Starý pin se vypne a uvolní, nový převezme aktuální stav.
 static void setPwrPin(uint8_t p, bool high) {
   if (p == gPwr && high == gPwrHigh) return;
-  if (gPwr != PIN_NONE && p != gPwr) { pwrWrite(false); pinMode(gPwr, INPUT); }
+  if (gPwr != PIN_NONE) {
+    hvPwmDetach();
+    digitalWrite(gPwr, gPwrHigh ? LOW : HIGH);   // vypnout
+    if (p != gPwr) pinMode(gPwr, INPUT);
+  }
   gPwr = p; gPwrHigh = high;
-  if (p != PIN_NONE) { pinMode(p, OUTPUT); pwrWrite(hvApplied == 1); }
+  if (p != PIN_NONE) { pinMode(p, OUTPUT); hvOutput(); }
 }
 
 // =====================================================================
@@ -519,6 +622,19 @@ void loadSettings() {
   s.rtcOn          = prefs.getBool("rtcon", s.rtcOn);
   s.otaUser        = prefs.getString("otauser", s.otaUser);
   s.otaPass        = prefs.getString("otapass", s.otaPass);
+  if (prefs.getBytesLength("omap") == OMAP_N) {
+    prefs.getBytes("omap", s.omap, OMAP_N);
+  } else {                                 // převod ze staršího "cmap"
+    String cm = prefs.getString("cmap", "");
+    if (cmapValid(cm))
+      for (int i = 0; i < 6; i++)
+        for (int k = 0; k < 10; k++) s.omap[i * 10 + (cm[k] - '0')] = pinMap[i][k] + (i < 3 ? 0 : 32);
+  }
+  s.pwmFreq        = prefs.getUShort("pwmfreq", s.pwmFreq);
+  s.colOut[0]      = prefs.getUChar("col1", s.colOut[0]);
+  s.colOut[1]      = prefs.getUChar("col2", s.colOut[1]);
+  s.colMode        = prefs.getUChar("colmode", s.colMode);
+  s.dimMode        = prefs.getUChar("dimmode", s.dimMode) ? 1 : 0;
   String ssid      = prefs.getString("ssid", "");
   String pass      = prefs.getString("pass", "");
   prefs.end();
@@ -536,6 +652,10 @@ void loadSettings() {
   s.txPower     = constrain(s.txPower, 8, 78);
   s.srPulse     = constrain(s.srPulse, 6, 25);
   if (s.hostname.length() == 0) s.hostname = "hodiny";
+  for (uint8_t& o : s.omap) if (o > 63) o = OUT_NONE;
+  for (uint8_t& o : s.colOut) if (o > 63) o = OUT_NONE;
+  if (s.colMode > COL_BLINK) s.colMode = COL_BLINK;
+  s.pwmFreq     = constrain(s.pwmFreq, 50, 5000);
   if (s.chain > CHAIN_SERIAL) s.chain = CHAIN_PARALLEL;
   s.chainFirst  = s.chainFirst ? 1 : 0;
   i2cBusy = s.rtcOn;                       // volí se jen při startu
@@ -589,6 +709,13 @@ void saveSettings(const Settings& s) {
   prefs.putBool("rtcon", s.rtcOn);
   prefs.putString("otauser", s.otaUser);
   prefs.putString("otapass", s.otaPass);
+  prefs.putBytes("omap", s.omap, OMAP_N);
+  prefs.putUChar("col1", s.colOut[0]);
+  prefs.putUChar("col2", s.colOut[1]);
+  prefs.putUChar("colmode", s.colMode);
+  prefs.remove("cmap");
+  prefs.putUShort("pwmfreq", s.pwmFreq);
+  prefs.putUChar("dimmode", s.dimMode);
   prefs.end();
 }
 
@@ -957,7 +1084,12 @@ void timeDigits(const struct tm& t, int8_t d[6]);
 
 void startCleanAnim(int sel = -1) {
   uint8_t e = sel < 0 ? cur.cleanFx : (uint8_t)sel;
-  if (e >= FX_COUNT) e = esp_random() % FX_COUNT;
+  if (e >= FX_COUNT) {
+    // Náhodný výběr jen z efektů, kde všechny digitrony pořád svítí. Efekty 1 a 7 digitrony
+    // zhasínají – VN na anodě bez sepnuté katody digitronům neprospívá.
+    static const uint8_t lit[] = {0, 2, 3, 4, 5, 6, 8, 9};
+    e = lit[esp_random() % sizeof(lit)];
+  }
 
   int8_t live[6] = {0, 0, 0, 0, 0, 0};
   if (timeIsValid()) { time_t now = time(nullptr); struct tm lt; localtime_r(&now, &lt); timeDigits(lt, live); }
@@ -1063,6 +1195,7 @@ void timeDigits(const struct tm& t, int8_t d[6]) {
 
 void composeDisplay(int8_t d[6]) {
   uint32_t now = millis();
+  gColonLit = false;                       // dvojtečky jen při zobrazení času (krok 7)
 
   // 1) OTA
   if (otaActive) {
@@ -1124,6 +1257,8 @@ void composeDisplay(int8_t d[6]) {
   }
 
   // 7) čas (+ případně animace čištění)
+  if (cur.colMode == COL_ON) gColonLit = true;
+  else if (cur.colMode == COL_BLINK) { struct timeval tv; gettimeofday(&tv, nullptr); gColonLit = tv.tv_usec < 500000; }
   timeDigits(lt, d);
   applyCleanFx(d);
 }
@@ -1279,7 +1414,7 @@ static bool scanPhase(uint8_t ph) {
 
 // stav testu digitronů (viz TEST DIGITRONŮ níž)
 enum TestMode : uint8_t { TM_OFF = 0, TM_DIGITS, TM_OUTPUTS };
-enum TestCmd : uint8_t { TC_NONE = 0, TC_DIGITS, TC_OUTPUTS, TC_NEXT, TC_PREV, TC_PAUSE, TC_RESUME, TC_STOP };
+enum TestCmd : uint8_t { TC_NONE = 0, TC_DIGITS, TC_OUTPUTS, TC_NEXT, TC_PREV, TC_PAUSE, TC_RESUME, TC_STOP, TC_OUT };
 static constexpr uint32_t TEST_IDLE_MS = 30UL * 60 * 1000;   // samo skončí po 30 min bez povelu
 
 struct TestState {
@@ -1289,6 +1424,7 @@ struct TestState {
   uint32_t lastMs = 0, cmdMs = 0;
 } test;
 volatile uint8_t reqTestCmd = TC_NONE;
+volatile uint8_t reqTestIdx = 0;                 // výstup pro TC_OUT
 
 void scanCommand(uint8_t cmd) {
   const uint32_t now = millis();
@@ -1383,6 +1519,11 @@ void testCommand(uint8_t cmd) {
     fx.active = false;
     test.mode = cmd == TC_DIGITS ? TM_DIGITS : TM_OUTPUTS;
     test.idx = 0; test.paused = false; test.lastMs = now;
+  } else if (cmd == TC_OUT) {                       // jeden konkrétní výstup, pozastaveno
+    if (scan.phase) scanEnd(cur);
+    fx.active = false;
+    test.mode = TM_OUTPUTS;
+    test.idx = reqTestIdx < 64 ? reqTestIdx : 0; test.paused = true; test.lastMs = now;
   } else if (!test.mode) {
     return;
   } else if (cmd == TC_STOP) {
@@ -1399,6 +1540,7 @@ void testCommand(uint8_t cmd) {
 }
 
 void testLoop() {
+  gColonLit = false;
   const uint32_t now = millis();
   if (now - test.cmdMs > TEST_IDLE_MS) { test.mode = TM_OFF; disp::hasFrame = false; return; }
   if (!test.paused && now - test.lastMs >= testStepMs()) {
@@ -1564,6 +1706,11 @@ String configJson() {
   j += ",\"ppwr\":" + String(pinJ(s.pinPwr));
   j += ",\"pwrhi\":" + String(s.pwrHigh ? "true" : "false");
   j += ",\"rtcon\":" + String(s.rtcOn ? "true" : "false");
+  j += ",\"omap\":[";
+  for (int k = 0; k < OMAP_N; k++) { if (k) j += ","; j += s.omap[k] > 63 ? -1 : (int)s.omap[k]; }
+  j += "]";
+  j += ",\"pwmfreq\":" + String(s.pwmFreq);
+  j += ",\"dimmode\":" + String(s.dimMode);
   j += ",\"gpios\":[";
   for (int i = 0; i < GPIO_OK_N; i++) {
     if (!gpioAllowed(GPIO_OK[i])) continue;
@@ -1571,6 +1718,9 @@ String configJson() {
     j += GPIO_OK[i];
   }
   j += "]";
+  j += ",\"col1\":" + String(pinJ(s.colOut[0]));
+  j += ",\"col2\":" + String(pinJ(s.colOut[1]));
+  j += ",\"colmode\":" + String(s.colMode);
   j += ",\"otauser\":\"" + jsonEscape(s.otaUser) + "\"";
   j += ",\"otapassset\":" + String(s.otaPass.length() ? "true" : "false");
   j += ",\"ssid\":\"" + jsonEscape(ssid) + "\"";
@@ -1647,6 +1797,26 @@ void handleConfigPost(AsyncWebServerRequest* r) {
     if (argStr(r, "otauser", sv)) s.otaUser = sv;
     if (argStr(r, "otapass", sv) && sv.length()) s.otaPass = sv;
     if (argBool(r, "otaclear", bv) && bv) { s.otaUser = ""; s.otaPass = ""; }
+    if (argInt(r, "pwmfreq", iv, 50, 5000)) s.pwmFreq = iv;
+    if (argInt(r, "dimmode", iv, 0, 1)) s.dimMode = iv;
+    if (argInt(r, "col1", iv, -1, 99)) s.colOut[0] = (iv < 0 || iv > 63) ? OUT_NONE : iv;
+    if (argInt(r, "col2", iv, -1, 99)) s.colOut[1] = (iv < 0 || iv > 63) ? OUT_NONE : iv;
+    if (argInt(r, "colmode", iv, 0, 2)) s.colMode = iv;
+    if (argStr(r, "omap", sv)) {
+      uint8_t m[OMAP_N];
+      int n = 0;
+      const char* q = sv.c_str();
+      while (*q && n < OMAP_N + 1) {
+        char* e;
+        long v = strtol(q, &e, 10);
+        if (e == q) { q++; continue; }
+        if (n < OMAP_N) m[n] = (v < 0 || v > 63) ? OUT_NONE : (uint8_t)v;
+        n++;
+        q = e;
+      }
+      if (n == OMAP_N) memcpy(s.omap, m, OMAP_N);
+      else err = "Mapování: čekám 60 hodnot (6 digitronů × 10 číslic)";
+    }
     if (err.length() == 0) { cfg = s; cfgVersion++; }
   }
   if (err.length()) r->send(400, "text/plain; charset=utf-8", err);
@@ -1775,8 +1945,10 @@ void setupWeb() {
     argStr(r, "cmd", c);
     const uint8_t cmd = c == "digits" ? TC_DIGITS : c == "outputs" ? TC_OUTPUTS : c == "next" ? TC_NEXT
                       : c == "prev" ? TC_PREV : c == "pause" ? TC_PAUSE : c == "resume" ? TC_RESUME
-                      : c == "stop" ? TC_STOP : TC_NONE;
+                      : c == "stop" ? TC_STOP : c == "out" ? TC_OUT : TC_NONE;
     if (cmd == TC_NONE) { r->send(400, "text/plain; charset=utf-8", "Neznámý povel"); return; }
+    long ix;
+    if (cmd == TC_OUT) reqTestIdx = argInt(r, "idx", ix, 0, 63) ? (uint8_t)ix : 0;
     reqTestCmd = cmd;
     r->send(200, "application/json", "{\"ok\":true}");
   });
@@ -1882,6 +2054,10 @@ void applyConfigChanges() {
                       prev.strHigh != cur.strHigh))
     applyDisplayCfg(cur);
   if (prev.pinPwr != cur.pinPwr || prev.pwrHigh != cur.pwrHigh) setPwrPin(cur.pinPwr, cur.pwrHigh);
+  if (first || memcmp(prev.omap, cur.omap, OMAP_N)) { memcpy(gOutMap, cur.omap, OMAP_N); disp::hasFrame = false; }
+  if (first || memcmp(prev.colOut, cur.colOut, 2)) { gColOut[0] = cur.colOut[0]; gColOut[1] = cur.colOut[1]; disp::hasFrame = false; }
+  if (first || prev.pwmFreq != cur.pwmFreq) setPwmFreq(cur.pwmFreq);
+  if (first || prev.dimMode != cur.dimMode) setDimHv(cur.dimMode == 1);
   if (disp::pulseUs != cur.srPulse || disp::blankOe != cur.srBlank) {
     disp::pulseUs = cur.srPulse; disp::blankOe = cur.srBlank;
     disp::hasFrame = false;                // pošli snímek hned novým způsobem

@@ -189,6 +189,17 @@ details[open] summary::before{transform:rotate(90deg)}
     <div class="lbl">Jas digitronů <b id="brightV"></b></div>
     <input type="range" min="0" max="100" id="bright" aria-label="Jas">
   </div>
+  <label>Frekvence PWM jasu</label>
+  <select id="pwmfreq">
+    <option value="50">50 Hz</option><option value="100">100 Hz</option><option value="200">200 Hz</option>
+    <option value="300">300 Hz</option><option value="500">500 Hz</option><option value="1000">1000 Hz (výchozí)</option>
+    <option value="2000">2000 Hz</option>
+  </select>
+  <label>Stmívání přes</label>
+  <select id="dimmode">
+    <option value="0">OE (BL driverů) – výchozí</option>
+    <option value="1">VN pin (PWM na SHDN step-upu)</option>
+  </select>
 
   <div class="row">
     <button class="sec" id="bNtp">NTP synchronizace</button>
@@ -267,7 +278,7 @@ details[open] summary::before{transform:rotate(90deg)}
       <option value="7">Rozpad</option>
       <option value="8">Ze středu ven</option>
       <option value="9">Do středu</option>
-      <option value="10">Náhodný efekt</option>
+      <option value="10">Náhodný efekt (bez zhasínání)</option>
     </select>
     <button class="sec" id="bClean">Vyzkoušet efekt</button>
     <div class="muted">Každý efekt projede na každém digitronu všech deset číslic.</div>
@@ -367,6 +378,28 @@ details[open] summary::before{transform:rotate(90deg)}
       <button class="danger" id="bTStop">Ukončit test</button>
     </div>
   </details>
+  <details id="omapBox">
+    <summary>Mapování výstupů na digitrony</summary>
+    <div class="muted">Pro každý digitron (sloupec) a číslici (řádek) zadej výstup driverů:
+      0–31 první driver (digitrony 1–3), 32–63 druhý (4–6), prázdné = nezapojeno.
+      Klikni do políčka a ten výstup se hned rozsvítí. Červeně = výstup použitý víckrát.
+      Uložení se projeví ihned.</div>
+    <div style="overflow-x:auto"><table id="omapTbl" style="width:100%;border-collapse:collapse;margin-top:10px;text-align:center"></table></div>
+    <div class="grid2">
+      <div><label>Dvojtečka HH:MM</label><input type="number" min="0" max="63" inputmode="numeric" id="col1" data-k="c1" style="text-align:center"></div>
+      <div><label>Dvojtečka MM:SS</label><input type="number" min="0" max="63" inputmode="numeric" id="col2" data-k="c2" style="text-align:center"></div>
+    </div>
+    <label>Dvojtečky</label>
+    <select id="colmode"><option value="2">blikají (půl sekundy)</option><option value="1">svítí trvale</option><option value="0">vypnuté</option></select>
+    <div class="row">
+      <button class="sec" id="bOmapDef">Výchozí</button>
+      <button id="bOmap">Uložit mapování</button>
+    </div>
+    <label>Zkusit výstup (klepnutím se rozsvítí jen ten jeden)</label>
+    <div id="outBtns" style="display:grid;grid-template-columns:repeat(8,1fr);gap:4px;margin-top:6px"></div>
+    <div class="muted" id="outCur"></div>
+    <button class="danger" id="bOutStop">Ukončit zkoušení</button>
+  </details>
 </div>
 
 <div class="card">
@@ -407,6 +440,17 @@ details[open] summary::before{transform:rotate(90deg)}
       <button class="sec" id="bOta">Uložit</button>
       <button class="sec" id="bOtaClr">Zrušit ochranu</button>
     </div>
+  </details>
+  <details id="bakBox">
+    <summary>Záloha a obnovení nastavení</summary>
+    <div class="muted">Záloha obsahuje celé nastavení včetně zapojení, mapování výstupů a dvojteček.
+      Neobsahuje heslo k Wi-Fi ani k aktualizacím. Při obnovení se název v síti nemění,
+      pokud ho nezaškrtneš – každé hodiny mají mít vlastní.</div>
+    <button class="sec" id="bBak">Stáhnout zálohu</button>
+    <label>Soubor se zálohou</label>
+    <input type="file" id="bakFile" accept=".json,application/json">
+    <label><input type="checkbox" id="bakHost"> obnovit i název v síti</label>
+    <button id="bRestore">Nahrát zálohu do těchto hodin</button>
   </details>
   <div class="row">
     <button class="sec" id="bRestart">Restart</button>
@@ -522,7 +566,7 @@ $("tzSel").onchange=()=>{$("tzCustomWrap").hidden=$("tzSel").value!=TZ.length-1}
 async function loadCfg(){
   cfg=await (await fetch("/api/config")).json();
   $("ntp1").value=cfg.ntp1;$("ntp2").value=cfg.ntp2;$("ntpint").value=cfg.ntpint;fillTz();
-  $("bright").value=cfg.bright;$("brightV").textContent=cfg.bright+" %";
+  $("pwmfreq").value=cfg.pwmfreq||1000;$("dimmode").value=cfg.dimmode||0;$("bright").value=cfg.bright;$("brightV").textContent=cfg.bright+" %";
   $("hidezero").checked=cfg.hidezero;$("showdate").checked=cfg.showdate;
   $("nighton").checked=cfg.nighton;$("nfrom").value=m2t(cfg.nfrom);$("nto").value=m2t(cfg.nto);
   $("nbright").value=cfg.nbright;$("nbrightV").textContent=cfg.nbright+" %";$("nhvoff").checked=cfg.nhvoff;
@@ -538,6 +582,8 @@ async function loadCfg(){
 let bT=0,bPend=null;
 function sendBright(v){bPend=v;const n=Date.now();if(n-bT>150){bT=n;post("/api/config",{bright:v}).catch(()=>{});bPend=null}else setTimeout(()=>{if(bPend!==null){const x=bPend;bPend=null;bT=Date.now();post("/api/config",{bright:x}).catch(()=>{})}},160)}
 $("bright").oninput=e=>{$("brightV").textContent=e.target.value+" %";sendBright(e.target.value)};
+$("pwmfreq").onchange=e=>post("/api/config",{pwmfreq:e.target.value}).then(()=>toast("Uloženo")).catch(x=>toast(x.message,true));
+$("dimmode").onchange=e=>post("/api/config",{dimmode:e.target.value}).then(()=>toast("Uloženo")).catch(x=>toast(x.message,true));
 $("nbright").oninput=e=>{$("nbrightV").textContent=e.target.value+" %"};
 
 $("bSaveTime").onclick=e=>act(e.target,async()=>{
@@ -592,6 +638,27 @@ $("bOta").onclick=e=>act(e.target,async()=>{
   await post("/api/config",d); await loadCfg(); $("otapass").value="";
 },"Uloženo");
 $("bOtaClr").onclick=e=>act(e.target,async()=>{await post("/api/config",{otaclear:1});await loadCfg()},"Ochrana zrušena");
+// ---------- záloha ----------
+const BAK_KEYS=["ntp1","ntp2","tz","ntpint","bright","hidezero","showdate","nighton","nfrom","nto","nbright","nhvoff",
+  "clean","cleanfx","deepon","deeph","deepm","txpow","srpulse","srblank","chain","chfirst","pclk","pdin1","pdin2","poe",
+  "pstr","strhi","ppwr","pwrhi","rtcon","pwmfreq","dimmode","omap","col1","col2","colmode"];
+$("bBak").onclick=e=>act(e.target,async()=>{
+  const c=await (await fetch("/api/config")).json(), b={_typ:"hodiny6-zaloha",_fw:st.ver,_datum:new Date().toISOString(),host:c.host};
+  BAK_KEYS.forEach(k=>{if(k in c)b[k]=c[k]});
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(b,null,1)],{type:"application/json"}));
+  a.download="hodiny-"+c.host+"-"+new Date().toISOString().slice(0,10)+".json"; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+},"Záloha stažena");
+$("bRestore").onclick=e=>act(e.target,async()=>{
+  const f=$("bakFile").files[0]; if(!f) throw new Error("Vyber soubor se zálohou");
+  let b; try{b=JSON.parse(await f.text())}catch(x){throw new Error("Soubor není platná záloha")}
+  if(b._typ!=="hodiny6-zaloha") throw new Error("Soubor není záloha hodin");
+  if(!confirm("Přepsat nastavení těchto hodin zálohou"+(b.host?" z „"+b.host+"“":"")+"?")) throw new Error("Zrušeno");
+  const d={}; BAK_KEYS.forEach(k=>{if(k in b)d[k]=Array.isArray(b[k])?b[k].join(","):(typeof b[k]==="boolean"?+b[k]:b[k])});
+  if($("bakHost").checked&&b.host) d.host=b.host;
+  await post("/api/config",d); await loadCfg(); setTimeout(poll,300);
+},"Záloha nahrána");
 $("bRestart").onclick=e=>{if(confirm("Restartovat hodiny?"))act(e.target,()=>post("/api/restart"),"Restartuji…")};
 $("bFactory").onclick=e=>{if(confirm("Smazat všechna nastavení včetně WiFi? Hodiny pak naběhnou jako otevřený AP „hodiny“."))act(e.target,()=>post("/api/factory"),"Mažu a restartuji…")};
 
@@ -609,12 +676,52 @@ function fillPins(){
   $("pclk").value=cfg.pclk;$("pdin1").value=cfg.pdin1;$("pdin2").value=cfg.pdin2;$("poe").value=cfg.poe;
   $("pstr").value=cfg.pstr;$("ppwr").value=cfg.ppwr;$("pwrhi").value=cfg.pwrhi?"1":"0";$("strhi").value=cfg.strhi?"1":"0";$("rtcon").checked=cfg.rtcon;
   $("chain").value=cfg.chain;$("chfirst").value=cfg.chfirst;chainUi();
+  $("col1").value=cfg.col1>=0?cfg.col1:"";$("col2").value=cfg.col2>=0?cfg.col2:"";$("colmode").value=cfg.colmode??2;
+  if(cfg.omap) fillOmap(cfg.omap);
   const ser=cfg.chain===1;
   $("pinState").textContent=(ser?"do série · ":"")+"CLK "+cfg.pclk+" · DIN "+cfg.pdin1+(ser?"":"/"+cfg.pdin2)+" · OE "+(cfg.poe<0?"–":cfg.poe)+(cfg.pstr<0?"":" · STR "+cfg.pstr)+" · VN "+(cfg.ppwr<0?"–":cfg.ppwr+(cfg.pwrhi?"":" (LOW)"));
   if(!$("scanPins").children.length)
     $("scanPins").innerHTML=g.map(x=>`<label><input type="checkbox" value="${x}"${x===cfg.ppwr?"":" checked"}>${x}</label>`).join("");
 }
 $("chain").onchange=chainUi;
+// ---------- mapování výstupů ----------
+let omapDef=null;
+(function(){
+  let h='<tr><th></th>'+[1,2,3,4,5,6].map(t=>`<th style="font-size:.8em;color:var(--mut)">${t}.</th>`).join("")+'</tr>';
+  for(let d=0;d<10;d++){
+    h+=`<tr><th style="color:var(--nix);padding-right:4px">${d}</th>`;
+    for(let t=0;t<6;t++) h+=`<td style="padding:2px"><input type="number" min="0" max="63" inputmode="numeric" id="om${t*10+d}" data-k="${t*10+d}" style="width:100%;min-width:2.6em;padding:6px 2px;text-align:center"></td>`;
+    h+='</tr>';
+  }
+  $("omapTbl").innerHTML=h;
+  $("outBtns").innerHTML=[...Array(64).keys()].map(i=>`<button class="sec" data-o="${i}" style="padding:6px 0;margin:0;font-size:.85em">${i}</button>`).join("");
+})();
+const omapIn=k=>k==="c1"?$("col1"):k==="c2"?$("col2"):$("om"+k);
+const inVal=el=>{const v=el.value.trim();return v===""?-1:Math.max(-1,Math.min(63,parseInt(v,10)))};
+function readOmap(){return [...Array(60).keys()].map(k=>inVal(omapIn(k)))}
+function markDup(){
+  const keys=[...Array(60).keys(),"c1","c2"],m=keys.map(k=>inVal(omapIn(k))),cnt={};
+  m.forEach(v=>{if(v>=0)cnt[v]=(cnt[v]||0)+1});
+  m.forEach((v,i)=>omapIn(keys[i]).style.borderColor=v>=0&&cnt[v]>1?"var(--bad)":"");
+}
+function fillOmap(m){m.forEach((v,k)=>omapIn(k).value=v<0?"":v);markDup()}
+function showOut(o){
+  if(o<0||o>63||isNaN(o)) return;
+  $("outCur").textContent="Svítí výstup "+o+(o<32?" (1. driver)":" (2. driver, bit "+(o-32)+")");
+  post("/api/test",{cmd:"out",idx:o}).catch(x=>toast(x.message,true));
+}
+["omapTbl","col1","col2"].forEach(id=>{
+  $(id).addEventListener("focusin",e=>{if(e.target.dataset.k)showOut(parseInt(e.target.value,10))});
+  $(id).addEventListener("input",e=>{if(e.target.dataset.k){markDup();showOut(parseInt(e.target.value,10))}});
+});
+$("outBtns").onclick=e=>{const o=e.target.dataset.o;if(o!==undefined)showOut(+o)};
+$("bOutStop").onclick=e=>act(e.target,()=>post("/api/test",{cmd:"stop"}).then(()=>$("outCur").textContent=""),"Zkoušení ukončeno");
+$("bOmapDef").onclick=()=>{const m=[];for(let t=0;t<6;t++)for(let d=0;d<10;d++)m.push(t<3?[21,11,0][t]+d:[63-d,43+d,32+d][t-3]);fillOmap(m)};
+$("bOmap").onclick=e=>act(e.target,async()=>{
+  const m=readOmap(), c1=inVal($("col1")), c2=inVal($("col2"));
+  await post("/api/config",{omap:m.join(","),col1:c1,col2:c2,colmode:$("colmode").value});
+  cfg.omap=m; cfg.col1=c1; cfg.col2=c2; cfg.colmode=+$("colmode").value;
+},"Mapování uloženo");
 $("bPins").onclick=e=>act(e.target,async()=>{
   const ser=$("chain").value==="1", v=["pclk","pdin1"].concat(ser?[]:["pdin2"]).map(id=>$(id).value);
   ["poe","pstr","ppwr"].forEach(id=>{if($(id).value!=="-1") v.push($(id).value)});

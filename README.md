@@ -41,13 +41,18 @@ a volitelně z obvodu RTC DS3231.
 - **Webové rozhraní** – vše se nastavuje z prohlížeče, funguje i jako aplikace na ploše telefonu.
 - **Wi-Fi s návratem** – když domácí síť nejde, hodiny vytvoří vlastní síť `hodiny`
   (captive portál – stránka se v telefonu otevře sama).
-- **Jas a noční režim** – jas přes PWM, noční jas nebo úplné vypnutí VN zdroje.
+- **Jas a noční režim** – jas přes PWM (nastavitelná frekvence 50–2000 Hz, stmívání přes OE driverů
+  nebo přes pin VN zdroje), noční jas nebo úplné vypnutí VN zdroje.
 - **Ochrana katod** – 10 efektů protočení číslic (každou minutu / 10 min / hodinu)
-  a denní hloubkové čištění.
+  a denní hloubkové čištění. Náhodný efekt vybírá jen efekty, při kterých digitrony nezhasínají.
 - **Datum** – v sekundách 30–33 volitelně DD MM RR.
 - **Aktualizace přes Wi-Fi** – webem (`/update`) nebo z PlatformIO (ArduinoOTA), průběh na digitronech.
 - **Nastavitelné zapojení desky** – piny CLK / DIN / OE / STR, drivery paralelně nebo do série,
   a **průvodce, který zapojení sám najde** (viz níže).
+- **Mapování výstupů** – pro každý digitron a číslici volitelný výstup HV5222 (jiné digitrony,
+  jiná deska), plus dva výstupy pro **dvojtečky** (blikají / svítí / vypnuté).
+- **Záloha a obnovení nastavení** – celé nastavení do souboru `.json` a zpět, třeba do dalších hodin
+  se stejnou deskou.
 
 ## Stažení firmwaru
 
@@ -87,7 +92,7 @@ Nastavení i Wi-Fi zůstanou.
 
 ## Výchozí nastavení
 
-Platí po prvním nahrání `_full.bin` i po továrním nastavení (fw 2.6.3):
+Platí po prvním nahrání `_full.bin` i po továrním nastavení (fw 2.10.0):
 
 | Oblast | Výchozí hodnota |
 |---|---|
@@ -95,7 +100,7 @@ Platí po prvním nahrání `_full.bin` i po továrním nastavení (fw 2.6.3):
 | Název v síti | `hodiny` (`http://hodiny.local`) |
 | NTP | `cz.pool.ntp.org`, `tik.cesnet.cz`, synchronizace každých 6 h |
 | Časové pásmo | Praha (SEČ / SELČ, automatický letní čas) |
-| Jas | 60 % |
+| Jas | 60 %, PWM 1000 Hz přes OE |
 | Úvodní nula / datum | nula se zobrazuje, datum vypnuté |
 | Noční režim | vypnutý (po zapnutí 23:00–6:00, jas 10 %, VN zůstává zapnutý) |
 | Rychlé protočení číslic | každou minutu, náhodný efekt |
@@ -104,6 +109,8 @@ Platí po prvním nahrání `_full.bin` i po továrním nastavení (fw 2.6.3):
 | Vysílací výkon Wi-Fi | 15 dBm |
 | RTC DS3231 | zapnuté |
 | Heslo pro aktualizace | žádné |
+| Mapování výstupů | původní deska (Z566M) |
+| Dvojtečky | nezapojené, režim „blikají“ |
 
 ## Zapojení
 
@@ -141,6 +148,23 @@ Pin VN zdroje průvodce hledáním zapojení nikdy nezkouší.
 
 Pauza / Zpět / Další jde i ručně, test sám skončí po 30 minutách.
 
+### Mapování výstupů a dvojtečky
+
+**Zapojení desky → Mapování výstupů na digitrony** – tabulka 6 digitronů × 10 číslic. Do každého políčka
+se zadá výstup HV5222 (0–31 první driver, 32–63 druhý, prázdné = nezapojeno). Kliknutím do políčka se ten
+výstup hned rozsvítí, výstup použitý víckrát je červeně. Pod tabulkou jsou výstupy dvou dvojteček
+(HH:MM a MM:SS) a jejich režim, a tlačítka 0–63 pro rozsvícení libovolného výstupu.
+Nastavení `cmap` ze starších verzí (2.7–2.9) se převede samo.
+
+### Záloha a obnovení
+
+**Systém → Záloha a obnovení nastavení** – *Stáhnout zálohu* uloží celé nastavení do souboru
+`hodiny-<název>-<datum>.json`, *Nahrát zálohu* ho nahraje do jiných hodin. Záloha neobsahuje hesla
+(Wi-Fi ani OTA) a název v síti se při obnovení přepíše jen na požádání – každé hodiny mají mít vlastní.
+
+Nové hodiny se stejnou deskou: nahrát `_full.bin` přes USB, připojit se k síti `hodiny`
+(`http://192.168.4.1`), nahrát zálohu, zadat Wi-Fi a v kartě Síť dát hodinám vlastní název.
+
 ### Průvodce „Hledat zapojení“
 
 Když nevíš, na kterých pinech co je: **Zapojení desky → Hledat zapojení**. Hodiny postupně zkoušejí
@@ -177,3 +201,5 @@ Zdrojáky: `src/main.cpp` (firmware), `src/web_ui.h` (webová stránka), `src/ic
 
 Stránka používá jednoduché JSON API – `GET /api/status`, `GET/POST /api/config`, `POST /api/settime`,
 `/api/ntpsync`, `/api/clean`, `/api/test`, `/api/pinscan`, `/api/wifi`, `GET /api/scan`, `/api/restart`, `/api/factory`.
+Mapování je v `/api/config` jako `omap` (60 čísel: digitron 1 číslice 0–9, digitron 2 …, −1 = nezapojeno),
+dvojtečky `col1`, `col2`, `colmode` (0 vyp., 1 svítí, 2 bliká); `POST /api/test` s `cmd=out&idx=N` rozsvítí výstup N.
