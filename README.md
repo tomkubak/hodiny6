@@ -2,7 +2,7 @@
 
 Projekt na EasyEDA (schéma a plošňák) s digitrony Z566M: <https://oshwlab.com/tomkubak/6nixie>
 
-Projekt na EasyEDA (schéma a plošňák) s digitrony Z566M: <https://oshwlab.com/tomkubak/project_vtxglzqd>
+Projekt na EasyEDA (schéma a plošňák) s digitrony IN12B: <https://oshwlab.com/tomkubak/project_vtxglzqd>
 ### Seznam součástek
 
 |  | Ks | Poznámka |
