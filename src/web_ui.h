@@ -189,17 +189,6 @@ details[open] summary::before{transform:rotate(90deg)}
     <div class="lbl">Jas digitronů <b id="brightV"></b></div>
     <input type="range" min="0" max="100" id="bright" aria-label="Jas">
   </div>
-  <label>Frekvence PWM jasu</label>
-  <select id="pwmfreq">
-    <option value="50">50 Hz</option><option value="100">100 Hz</option><option value="200">200 Hz</option>
-    <option value="300">300 Hz</option><option value="500">500 Hz</option><option value="1000">1000 Hz (výchozí)</option>
-    <option value="2000">2000 Hz</option>
-  </select>
-  <label>Stmívání přes</label>
-  <select id="dimmode">
-    <option value="0">OE (BL driverů) – výchozí</option>
-    <option value="1">VN pin (PWM na SHDN step-upu)</option>
-  </select>
 
   <div class="row">
     <button class="sec" id="bNtp">NTP synchronizace</button>
@@ -245,6 +234,14 @@ details[open] summary::before{transform:rotate(90deg)}
   <h2><span><span class="ic"></span>Displej</span></h2>
   <div class="sw">Skrýt úvodní nulu hodin<input type="checkbox" id="hidezero"></div>
   <div class="sw">Ukázat datum (každou minutu v :30)<input type="checkbox" id="showdate"></div>
+  <label>Nejvyšší jas – 100 % posuvníku odpovídá</label>
+  <select id="maxbright">
+    <option value="5">5 % výkonu</option><option value="10">10 % výkonu</option><option value="15">15 % výkonu</option>
+    <option value="20">20 % výkonu</option><option value="30">30 % výkonu</option><option value="50">50 % výkonu</option>
+    <option value="70">70 % výkonu</option><option value="100">100 % výkonu (bez omezení)</option>
+  </select>
+  <div class="muted">Chrání digitrony – posuvník jasu i noční jas se pohybují jen do této hranice.
+    Uloží se hned, posuvníky se přepočítají tak, aby jas zůstal stejný.</div>
 
   <details>
     <summary>Noční režim</summary>
@@ -289,23 +286,71 @@ details[open] summary::before{transform:rotate(90deg)}
     </div>
   </details>
 
-  <details>
-    <summary>Přenos do registrů</summary>
-    <label>Délka hodinového pulzu</label>
-    <select id="srpulse">
-      <option value="6">6 µs</option><option value="7">7 µs</option><option value="8">8 µs</option>
-      <option value="9">9 µs</option><option value="10">10 µs</option><option value="12">12 µs</option>
-      <option value="15">15 µs</option><option value="18">18 µs</option><option value="20">20 µs</option>
-      <option value="25">25 µs</option>
-    </select>
-    <div class="sw">Zhasnout během přenosu<input type="checkbox" id="srblank"></div>
-    <div class="muted">Přepíná se okamžitě. Když glitchuje, zkus delší pulz.</div>
-  </details>
   <button id="bSaveDisp">Uložit</button>
 </div>
 
 <div class="card">
-  <h2><span><span class="ic"></span>Zapojení desky</span><small id="pinState"></small></h2>
+  <h2><span><span class="ic"></span>WiFi</span><small id="wifiState"></small></h2>
+  <button class="sec" id="bScan">Vyhledat sítě</button>
+  <div class="nets" id="nets"></div>
+  <label>SSID</label>
+  <input type="text" id="ssid" autocapitalize="off" spellcheck="false">
+  <label>Heslo</label>
+  <input type="password" id="pass" placeholder="">
+  <button id="bWifi">Uložit a restartovat</button>
+  <details>
+    <summary>Pokročilé</summary>
+    <label>Název zařízení (mDNS: <span id="hostEx">hodiny</span>.local)</label>
+    <input type="text" id="host" autocapitalize="off" spellcheck="false">
+    <label>Vysílací výkon</label>
+    <select id="txpow">
+      <option value="34">8,5 dBm</option><option value="44">11 dBm</option><option value="52">13 dBm</option>
+      <option value="60">15 dBm</option><option value="68">17 dBm</option><option value="78">19,5 dBm</option>
+    </select>
+    <div class="muted">Nižší výkon často pomůže stabilitě i rušení displeje. Projeví se ihned, název po restartu.</div>
+    <button class="sec" id="bNet">Uložit</button>
+  </details>
+</div>
+
+<div class="card">
+  <h2><span><span class="ic"></span>Systém</span></h2>
+  <dl class="kv" id="sys"></dl>
+  <a href="/update" class="btn">Aktualizace firmwaru</a>
+  <details>
+    <summary>Zabezpečení OTA</summary>
+    <label>Uživatel</label>
+    <input type="text" id="otauser" autocapitalize="off" spellcheck="false">
+    <label>Heslo</label>
+    <input type="password" id="otapass">
+    <div class="muted">Platí pro /update i pro nahrávání z PlatformIO (heslo). Prázdné heslo = beze změny.</div>
+    <div class="row">
+      <button class="sec" id="bOta">Uložit</button>
+      <button class="sec" id="bOtaClr">Zrušit ochranu</button>
+    </div>
+  </details>
+  <details id="bakBox">
+    <summary>Záloha a kopírování do dalších hodin</summary>
+    <div class="muted">Záloha je soubor s celým nastavením: zapojení, mapování digitronů a dvojteček, jas,
+      noční režim, čištění. <b>Hesla v ní nejsou</b> (Wi-Fi ani aktualizace).</div>
+    <label>1. Z hotových hodin</label>
+    <button class="sec" id="bBak">Stáhnout zálohu</button>
+    <label>2. Do nových hodin – vyber soubor a nahraj</label>
+    <input type="file" id="bakFile" accept=".json,application/json">
+    <label><input type="checkbox" id="bakHost"> přepsat i název v síti (normálně ne – každé hodiny mají mít vlastní)</label>
+    <button id="bRestore">Nahrát zálohu do těchto hodin</button>
+  </details>
+  <div class="row">
+    <button class="sec" id="bRestart">Restart</button>
+    <button class="danger" id="bFactory">Tovární nastavení</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2><span><span class="ic"></span>Stavba a oživení desky</span><small id="pinState"></small></h2>
+  <div class="muted">Tohle je potřeba jen při stavbě nebo opravě hodin. Při běžném používání sem nesahej.
+    Hotové nastavení přeneseš do dalších hodin přes <b>Systém → Záloha</b>.</div>
+  <details id="pinBox">
+    <summary>Zapojení pinů ESP → drivery</summary>
   <label>Drivery HV5222</label>
   <select id="chain">
     <option value="0">Paralelně – každý driver svůj DIN</option>
@@ -328,8 +373,9 @@ details[open] summary::before{transform:rotate(90deg)}
   <button id="bPins">Uložit zapojení</button>
   <div class="muted">Projeví se ihned. Když do série ukazují digitrony 456123, přepni „První driver za ESP řídí“.
     STR je nepovinný – nezapojený nechej „nezapojeno“. VN zdroj se při hledání zapojení nezkouší. Neznáš-li pin nebo polaritu, použij „Hledat STR“.</div>
+  </details>
   <details id="scanBox">
-    <summary>Hledat zapojení</summary>
+    <summary>Hledat zapojení automaticky</summary>
     <div class="muted">Nejdřív výš zvol, jak jsou zapojené drivery. Hledá se po krocích, u každého stiskni tlačítko,
       jakmile se na digitronech něco stane: CLK – rozsvítí se číslice, DIN – ukáže se 1 2 3 (paralelně vlevo),
       DIN2 – 4 5 6 vpravo, OE – displej bliká. Vybrané piny jsou během hledání výstupy –
@@ -379,7 +425,7 @@ details[open] summary::before{transform:rotate(90deg)}
     </div>
   </details>
   <details id="omapBox">
-    <summary>Mapování výstupů na digitrony</summary>
+    <summary>Mapování výstupů na digitrony a dvojtečky</summary>
     <div class="muted">Pro každý digitron (sloupec) a číslici (řádek) zadej výstup driverů:
       0–31 první driver (digitrony 1–3), 32–63 druhý (4–6), prázdné = nezapojeno.
       Klikni do políčka a ten výstup se hned rozsvítí. Červeně = výstup použitý víckrát.
@@ -400,64 +446,31 @@ details[open] summary::before{transform:rotate(90deg)}
     <div class="muted" id="outCur"></div>
     <button class="danger" id="bOutStop">Ukončit zkoušení</button>
   </details>
-</div>
-
-<div class="card">
-  <h2><span><span class="ic"></span>WiFi</span><small id="wifiState"></small></h2>
-  <button class="sec" id="bScan">Vyhledat sítě</button>
-  <div class="nets" id="nets"></div>
-  <label>SSID</label>
-  <input type="text" id="ssid" autocapitalize="off" spellcheck="false">
-  <label>Heslo</label>
-  <input type="password" id="pass" placeholder="">
-  <button id="bWifi">Uložit a restartovat</button>
-  <details>
-    <summary>Pokročilé</summary>
-    <label>Název zařízení (mDNS: <span id="hostEx">hodiny</span>.local)</label>
-    <input type="text" id="host" autocapitalize="off" spellcheck="false">
-    <label>Vysílací výkon</label>
-    <select id="txpow">
-      <option value="34">8,5 dBm</option><option value="44">11 dBm</option><option value="52">13 dBm</option>
-      <option value="60">15 dBm</option><option value="68">17 dBm</option><option value="78">19,5 dBm</option>
+  <details id="expBox">
+    <summary>Experimentální a ladění</summary>
+    <div class="muted">Pokusná nastavení. Výchozí hodnoty (1000 Hz, stmívání přes OE, pulz 8 µs) jsou v pořádku.</div>
+    <label>Frekvence PWM jasu</label>
+    <select id="pwmfreq">
+    <option value="50">50 Hz</option><option value="100">100 Hz</option><option value="200">200 Hz</option>
+    <option value="300">300 Hz</option><option value="500">500 Hz</option><option value="1000">1000 Hz (výchozí)</option>
+    <option value="2000">2000 Hz</option>
     </select>
-    <div class="muted">Nižší výkon často pomůže stabilitě i rušení displeje. Projeví se ihned, název po restartu.</div>
-    <button class="sec" id="bNet">Uložit</button>
+    <label>Stmívání přes</label>
+    <select id="dimmode">
+    <option value="0">OE (BL driverů) – výchozí</option>
+    <option value="1">VN pin (PWM na SHDN step-upu)</option>
+    </select>
+    <label>Délka hodinového pulzu (přenos do registrů)</label>
+    <select id="srpulse">
+      <option value="6">6 µs</option><option value="7">7 µs</option><option value="8">8 µs</option>
+      <option value="9">9 µs</option><option value="10">10 µs</option><option value="12">12 µs</option>
+      <option value="15">15 µs</option><option value="18">18 µs</option><option value="20">20 µs</option>
+      <option value="25">25 µs</option>
+    </select>
+    <div class="sw">Zhasnout během přenosu<input type="checkbox" id="srblank"></div>
+    <div class="muted">Přepíná se okamžitě. Když glitchuje, zkus delší pulz.</div>
   </details>
 </div>
-
-<div class="card">
-  <h2><span><span class="ic"></span>Systém</span></h2>
-  <dl class="kv" id="sys"></dl>
-  <a href="/update" class="btn">Aktualizace firmwaru</a>
-  <details>
-    <summary>Zabezpečení OTA</summary>
-    <label>Uživatel</label>
-    <input type="text" id="otauser" autocapitalize="off" spellcheck="false">
-    <label>Heslo</label>
-    <input type="password" id="otapass">
-    <div class="muted">Platí pro /update i pro nahrávání z PlatformIO (heslo). Prázdné heslo = beze změny.</div>
-    <div class="row">
-      <button class="sec" id="bOta">Uložit</button>
-      <button class="sec" id="bOtaClr">Zrušit ochranu</button>
-    </div>
-  </details>
-  <details id="bakBox">
-    <summary>Záloha a obnovení nastavení</summary>
-    <div class="muted">Záloha obsahuje celé nastavení včetně zapojení, mapování výstupů a dvojteček.
-      Neobsahuje heslo k Wi-Fi ani k aktualizacím. Při obnovení se název v síti nemění,
-      pokud ho nezaškrtneš – každé hodiny mají mít vlastní.</div>
-    <button class="sec" id="bBak">Stáhnout zálohu</button>
-    <label>Soubor se zálohou</label>
-    <input type="file" id="bakFile" accept=".json,application/json">
-    <label><input type="checkbox" id="bakHost"> obnovit i název v síti</label>
-    <button id="bRestore">Nahrát zálohu do těchto hodin</button>
-  </details>
-  <div class="row">
-    <button class="sec" id="bRestart">Restart</button>
-    <button class="danger" id="bFactory">Tovární nastavení</button>
-  </div>
-</div>
-
 </div>
 <div id="toast"></div>
 
@@ -566,7 +579,8 @@ $("tzSel").onchange=()=>{$("tzCustomWrap").hidden=$("tzSel").value!=TZ.length-1}
 async function loadCfg(){
   cfg=await (await fetch("/api/config")).json();
   $("ntp1").value=cfg.ntp1;$("ntp2").value=cfg.ntp2;$("ntpint").value=cfg.ntpint;fillTz();
-  $("pwmfreq").value=cfg.pwmfreq||1000;$("dimmode").value=cfg.dimmode||0;$("bright").value=cfg.bright;$("brightV").textContent=cfg.bright+" %";
+  $("pwmfreq").value=cfg.pwmfreq||1000;$("dimmode").value=cfg.dimmode||0;
+  {const mb=$("maxbright"),v=String(cfg.maxbright||100);if(![...mb.options].some(o=>o.value===v))mb.add(new Option(v+" % výkonu",v));mb.value=v;}$("bright").value=cfg.bright;$("brightV").textContent=cfg.bright+" %";
   $("hidezero").checked=cfg.hidezero;$("showdate").checked=cfg.showdate;
   $("nighton").checked=cfg.nighton;$("nfrom").value=m2t(cfg.nfrom);$("nto").value=m2t(cfg.nto);
   $("nbright").value=cfg.nbright;$("nbrightV").textContent=cfg.nbright+" %";$("nhvoff").checked=cfg.nhvoff;
@@ -583,6 +597,7 @@ let bT=0,bPend=null;
 function sendBright(v){bPend=v;const n=Date.now();if(n-bT>150){bT=n;post("/api/config",{bright:v}).catch(()=>{});bPend=null}else setTimeout(()=>{if(bPend!==null){const x=bPend;bPend=null;bT=Date.now();post("/api/config",{bright:x}).catch(()=>{})}},160)}
 $("bright").oninput=e=>{$("brightV").textContent=e.target.value+" %";sendBright(e.target.value)};
 $("pwmfreq").onchange=e=>post("/api/config",{pwmfreq:e.target.value}).then(()=>toast("Uloženo")).catch(x=>toast(x.message,true));
+$("maxbright").onchange=e=>post("/api/config",{maxbright:e.target.value}).then(()=>{toast("Uloženo – posuvníky přepočítány");loadCfg()}).catch(x=>toast(x.message,true));
 $("dimmode").onchange=e=>post("/api/config",{dimmode:e.target.value}).then(()=>toast("Uloženo")).catch(x=>toast(x.message,true));
 $("nbright").oninput=e=>{$("nbrightV").textContent=e.target.value+" %"};
 
@@ -641,7 +656,7 @@ $("bOtaClr").onclick=e=>act(e.target,async()=>{await post("/api/config",{otaclea
 // ---------- záloha ----------
 const BAK_KEYS=["ntp1","ntp2","tz","ntpint","bright","hidezero","showdate","nighton","nfrom","nto","nbright","nhvoff",
   "clean","cleanfx","deepon","deeph","deepm","txpow","srpulse","srblank","chain","chfirst","pclk","pdin1","pdin2","poe",
-  "pstr","strhi","ppwr","pwrhi","rtcon","pwmfreq","dimmode","omap","col1","col2","colmode"];
+  "pstr","strhi","ppwr","pwrhi","rtcon","pwmfreq","dimmode","maxbright","omap","col1","col2","colmode"];
 $("bBak").onclick=e=>act(e.target,async()=>{
   const c=await (await fetch("/api/config")).json(), b={_typ:"hodiny6-zaloha",_fw:st.ver,_datum:new Date().toISOString(),host:c.host};
   BAK_KEYS.forEach(k=>{if(k in c)b[k]=c[k]});

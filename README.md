@@ -41,8 +41,9 @@ a volitelně z obvodu RTC DS3231.
 - **Webové rozhraní** – vše se nastavuje z prohlížeče, funguje i jako aplikace na ploše telefonu.
 - **Wi-Fi s návratem** – když domácí síť nejde, hodiny vytvoří vlastní síť `hodiny`
   (captive portál – stránka se v telefonu otevře sama).
-- **Jas a noční režim** – jas přes PWM (nastavitelná frekvence 50–2000 Hz, stmívání přes OE driverů
-  nebo přes pin VN zdroje), noční jas nebo úplné vypnutí VN zdroje.
+- **Jas a noční režim** – jas přes PWM, **nejvyšší jas** (ochrana digitronů – posuvník se pohybuje jen
+  do zvolené hranice), noční jas nebo úplné vypnutí VN zdroje. Pokusně i nastavitelná frekvence PWM
+  a stmívání přes pin VN zdroje (Stavba a oživení desky → Experimentální).
 - **Ochrana katod** – 10 efektů protočení číslic (každou minutu / 10 min / hodinu)
   a denní hloubkové čištění. Náhodný efekt vybírá jen efekty, při kterých digitrony nezhasínají.
 - **Datum** – v sekundách 30–33 volitelně DD MM RR.
@@ -90,9 +91,37 @@ Nastavení i Wi-Fi zůstanou.
    každé číslo zarovnané doprava na trojici digitronů). Stránka pak běží na
    `http://hodiny.local` nebo na té IP adrese.
 
+## Výroba dalších hodin (kopírování nastavení)
+
+Když máš jedny hodiny oživené (zapojení, mapování digitronů a dvojteček, jas), další hodiny se stejnou
+deskou nastavíš za pár minut – nastavení se z hotových hodin zkopíruje souborem.
+
+**A) Jednou: záloha z hotových hodin**
+
+1. Otevři stránku hotových hodin (např. `http://hodiny.local`).
+2. **Systém → Záloha a kopírování do dalších hodin → Stáhnout zálohu.**
+3. Do telefonu/počítače se uloží soubor `hodiny-<název>-<datum>.json`. Ten si schovej – je to „vzor“
+   pro všechny další hodiny. Hesla v něm nejsou.
+
+**B) Pro každé nové hodiny (vždy jedny po druhých)**
+
+1. **Nahraj firmware přes USB** – soubor `_full.bin` na adresu `0x0` (viz [První nahrání přes USB](#první-nahrání-přes-usb)).
+2. **Připoj se telefonem k Wi-Fi `hodiny`** (otevřená, bez hesla). Stránka se otevře sama,
+   jinak zadej `http://192.168.4.1`.
+3. **Systém → Záloha a kopírování → vyber soubor se zálohou → Nahrát zálohu do těchto hodin**, potvrď.
+   Hodiny hned převezmou zapojení, mapování i jas. Políčko „přepsat i název v síti“ nech **nezaškrtnuté**.
+4. **WiFi → Pokročilé → Název zařízení:** dej hodinám vlastní jméno (`hodiny1`, `hodiny2`, …) a ulož.
+   Dvoje hodiny se stejným jménem se v síti hádají.
+5. **WiFi:** vyber domácí síť, zadej heslo, *Uložit a restartovat*.
+6. Hodiny se připojí a ukážou svou IP adresu. Stránka pak běží na `http://<jméno>.local`.
+7. **Kontrola:** **Stavba a oživení desky → Test digitronů → Všechny číslice 0–9** – na všech digitronech
+   musí jít 0 až 9 popořadě. Pak *Ukončit test*.
+
+Hotovo. Hodiny dělej po jedněch – dokud nemají vlastní jméno, všechny vysílají stejnou síť `hodiny`.
+
 ## Výchozí nastavení
 
-Platí po prvním nahrání `_full.bin` i po továrním nastavení (fw 2.10.0):
+Platí po prvním nahrání `_full.bin` i po továrním nastavení (fw 2.11.1):
 
 | Oblast | Výchozí hodnota |
 |---|---|
@@ -100,7 +129,7 @@ Platí po prvním nahrání `_full.bin` i po továrním nastavení (fw 2.10.0):
 | Název v síti | `hodiny` (`http://hodiny.local`) |
 | NTP | `cz.pool.ntp.org`, `tik.cesnet.cz`, synchronizace každých 6 h |
 | Časové pásmo | Praha (SEČ / SELČ, automatický letní čas) |
-| Jas | 60 %, PWM 1000 Hz přes OE |
+| Jas | 60 %, nejvyšší jas 100 %, PWM 1000 Hz přes OE |
 | Úvodní nula / datum | nula se zobrazuje, datum vypnuté |
 | Noční režim | vypnutý (po zapnutí 23:00–6:00, jas 10 %, VN zůstává zapnutý) |
 | Rychlé protočení číslic | každou minutu, náhodný efekt |
@@ -126,7 +155,7 @@ Výchozí zapojení (platí i po továrním nastavení):
 | VN zdroj | 4 | SHDN step-upu 12V-220V (žlutý drát), zapnutý při LOW |
 | RTC SDA / SCL | 8 / 9 | DS3231 (pevné; bez RTC volné pro displej) |
 
-Piny displeje i VN zdroje jdou změnit v kartě **Zapojení desky** (GPIO 0–7, 10, 20, 21; bez RTC i 8 a 9).
+Piny displeje i VN zdroje jdou změnit v kartě **Stavba a oživení desky → Zapojení pinů** (GPIO 0–7, 10, 20, 21; bez RTC i 8 a 9).
 Pin VN zdroje průvodce hledáním zapojení nikdy nezkouší.
 
 ### Drivery HV5222
@@ -140,7 +169,7 @@ Pin VN zdroje průvodce hledáním zapojení nikdy nezkouší.
 
 ### Test digitronů
 
-**Zapojení desky → Test digitronů**:
+**Stavba a oživení desky → Test digitronů**:
 
 - **Všechny číslice 0–9** – všechny digitrony ukazují postupně stejnou číslici.
 - **Výstupy driverů** – svítí vždy jen jeden výstup HV5222 (0–31 driver digitronů 1–3, 32–63 driver 4–6).
@@ -150,24 +179,17 @@ Pauza / Zpět / Další jde i ručně, test sám skončí po 30 minutách.
 
 ### Mapování výstupů a dvojtečky
 
-**Zapojení desky → Mapování výstupů na digitrony** – tabulka 6 digitronů × 10 číslic. Do každého políčka
+**Stavba a oživení desky → Mapování výstupů na digitrony a dvojtečky** – tabulka 6 digitronů × 10 číslic. Do každého políčka
 se zadá výstup HV5222 (0–31 první driver, 32–63 druhý, prázdné = nezapojeno). Kliknutím do políčka se ten
 výstup hned rozsvítí, výstup použitý víckrát je červeně. Pod tabulkou jsou výstupy dvou dvojteček
 (HH:MM a MM:SS) a jejich režim, a tlačítka 0–63 pro rozsvícení libovolného výstupu.
 Nastavení `cmap` ze starších verzí (2.7–2.9) se převede samo.
 
-### Záloha a obnovení
-
-**Systém → Záloha a obnovení nastavení** – *Stáhnout zálohu* uloží celé nastavení do souboru
-`hodiny-<název>-<datum>.json`, *Nahrát zálohu* ho nahraje do jiných hodin. Záloha neobsahuje hesla
-(Wi-Fi ani OTA) a název v síti se při obnovení přepíše jen na požádání – každé hodiny mají mít vlastní.
-
-Nové hodiny se stejnou deskou: nahrát `_full.bin` přes USB, připojit se k síti `hodiny`
-(`http://192.168.4.1`), nahrát zálohu, zadat Wi-Fi a v kartě Síť dát hodinám vlastní název.
+Záloha a kopírování nastavení do dalších hodin – viz [Výroba dalších hodin](#výroba-dalších-hodin-kopírování-nastavení).
 
 ### Průvodce „Hledat zapojení“
 
-Když nevíš, na kterých pinech co je: **Zapojení desky → Hledat zapojení**. Hodiny postupně zkoušejí
+Když nevíš, na kterých pinech co je: **Stavba a oživení desky → Hledat zapojení automaticky**. Hodiny postupně zkoušejí
 piny a ty u každého kroku stiskneš tlačítko, jakmile se na digitronech něco stane:
 
 1. **CLK** – rozsvítí se nějaké číslice,
@@ -202,4 +224,4 @@ Zdrojáky: `src/main.cpp` (firmware), `src/web_ui.h` (webová stránka), `src/ic
 Stránka používá jednoduché JSON API – `GET /api/status`, `GET/POST /api/config`, `POST /api/settime`,
 `/api/ntpsync`, `/api/clean`, `/api/test`, `/api/pinscan`, `/api/wifi`, `GET /api/scan`, `/api/restart`, `/api/factory`.
 Mapování je v `/api/config` jako `omap` (60 čísel: digitron 1 číslice 0–9, digitron 2 …, −1 = nezapojeno),
-dvojtečky `col1`, `col2`, `colmode` (0 vyp., 1 svítí, 2 bliká); `POST /api/test` s `cmd=out&idx=N` rozsvítí výstup N.
+dvojtečky `col1`, `col2`, `colmode` (0 vyp., 1 svítí, 2 bliká), nejvyšší jas `maxbright` (1–100 %); `POST /api/test` s `cmd=out&idx=N` rozsvítí výstup N.

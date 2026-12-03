@@ -43,7 +43,7 @@
 #error "V platformio.ini musi byt build_flags = -DELEGANTOTA_USE_ASYNC_WEBSERVER=1"
 #endif
 
-#define FW_VERSION "2.10.0"
+#define FW_VERSION "2.11.1"
 
 // ============ HARDWARE ============
 #define SDA_PIN 8
@@ -204,6 +204,7 @@ struct Settings {
   uint8_t  colMode = COL_BLINK;
   uint16_t pwmFreq = PWM_FREQ;       // frekvence PWM jasu [Hz]
   uint8_t  dimMode = 0;              // 0 = stmívání přes OE, 1 = přes VN pin
+  uint8_t  maxBright = 100;          // strop jasu [% výkonu] – 100 % posuvníku = maxBright % střídy
 };
 
 Settings cfg;                      // sdílená kopie (chráněná mutexem)
@@ -529,15 +530,17 @@ void setPwmFreq(uint16_t f) {
 }
 
 static int lastBrightPct = -1;
+static uint8_t gMaxBright = 100;              // kopie cur.maxBright
 
 void applyBrightness(uint8_t pct) {
   if (pct > 100) pct = 100;
   curBrightness = pct;
-  if (pct == lastBrightPct) return;
-  lastBrightPct = pct;
+  const int key = pct * 1000 + gMaxBright;  // změna stropu = přepočítat
+  if (key == lastBrightPct) return;
+  lastBrightPct = key;
   int on = 0;
   if (pct > 0) {
-    float lin = powf(pct / 100.0f, BRIGHT_GAMMA);
+    float lin = powf(pct / 100.0f, BRIGHT_GAMMA) * gMaxBright / 100.0f;
     on = (int)lroundf(lin * PWM_MAX);
     if (on < 1) on = 1;
   }
@@ -635,6 +638,7 @@ void loadSettings() {
   s.colOut[1]      = prefs.getUChar("col2", s.colOut[1]);
   s.colMode        = prefs.getUChar("colmode", s.colMode);
   s.dimMode        = prefs.getUChar("dimmode", s.dimMode) ? 1 : 0;
+  s.maxBright      = constrain(prefs.getUChar("maxbright", s.maxBright), 1, 100);
   String ssid      = prefs.getString("ssid", "");
   String pass      = prefs.getString("pass", "");
   prefs.end();
@@ -716,6 +720,7 @@ void saveSettings(const Settings& s) {
   prefs.remove("cmap");
   prefs.putUShort("pwmfreq", s.pwmFreq);
   prefs.putUChar("dimmode", s.dimMode);
+  prefs.putUChar("maxbright", s.maxBright);
   prefs.end();
 }
 
@@ -1711,6 +1716,7 @@ String configJson() {
   j += "]";
   j += ",\"pwmfreq\":" + String(s.pwmFreq);
   j += ",\"dimmode\":" + String(s.dimMode);
+  j += ",\"maxbright\":" + String(s.maxBright);
   j += ",\"gpios\":[";
   for (int i = 0; i < GPIO_OK_N; i++) {
     if (!gpioAllowed(GPIO_OK[i])) continue;
@@ -1799,6 +1805,12 @@ void handleConfigPost(AsyncWebServerRequest* r) {
     if (argBool(r, "otaclear", bv) && bv) { s.otaUser = ""; s.otaPass = ""; }
     if (argInt(r, "pwmfreq", iv, 50, 5000)) s.pwmFreq = iv;
     if (argInt(r, "dimmode", iv, 0, 1)) s.dimMode = iv;
+    if (argInt(r, "maxbright", iv, 1, 100) && iv != s.maxBright) {
+      // stejný skutečný jas: posuvníky přepočítat na nový strop (pokud nejsou v tomtéž požadavku)
+      if (!r->hasParam("bright", true))  s.bright      = constrain(lroundf(s.bright * s.maxBright / (float)iv), s.bright ? 1 : 0, 100);
+      if (!r->hasParam("nbright", true)) s.nightBright = constrain(lroundf(s.nightBright * s.maxBright / (float)iv), s.nightBright ? 1 : 0, 100);
+      s.maxBright = iv;
+    }
     if (argInt(r, "col1", iv, -1, 99)) s.colOut[0] = (iv < 0 || iv > 63) ? OUT_NONE : iv;
     if (argInt(r, "col2", iv, -1, 99)) s.colOut[1] = (iv < 0 || iv > 63) ? OUT_NONE : iv;
     if (argInt(r, "colmode", iv, 0, 2)) s.colMode = iv;
@@ -2058,6 +2070,7 @@ void applyConfigChanges() {
   if (first || memcmp(prev.colOut, cur.colOut, 2)) { gColOut[0] = cur.colOut[0]; gColOut[1] = cur.colOut[1]; disp::hasFrame = false; }
   if (first || prev.pwmFreq != cur.pwmFreq) setPwmFreq(cur.pwmFreq);
   if (first || prev.dimMode != cur.dimMode) setDimHv(cur.dimMode == 1);
+  gMaxBright = cur.maxBright;              // applyBrightness přepočítá sám (klíč obsahuje strop)
   if (disp::pulseUs != cur.srPulse || disp::blankOe != cur.srBlank) {
     disp::pulseUs = cur.srPulse; disp::blankOe = cur.srBlank;
     disp::hasFrame = false;                // pošli snímek hned novým způsobem
