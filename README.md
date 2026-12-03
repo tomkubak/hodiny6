@@ -1,6 +1,7 @@
 # Digitronové hodiny – 6 digitronů
 
 Projekt na EasyEDA (schéma a plošňák) s digitrony Z566M: <https://oshwlab.com/tomkubak/6nixie>
+
 Projekt na EasyEDA (schéma a plošňák) s digitrony Z566M: <https://oshwlab.com/tomkubak/project_vtxglzqd>
 ### Seznam součástek
 
