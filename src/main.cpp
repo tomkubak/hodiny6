@@ -17,6 +17,8 @@
 //   - 2.3: zapojení displeje se nastavuje ve webu (piny CLK/DIN/OE/STR, drivery
 //     paralelně nebo do série) + průvodce, který zapojení sám vyhledá;
 //     RTC DS3231 je volitelné (bez něj čas jen z NTP)
+//   - 2.12: časy přenosu do driverů, obnova a STR pulz jdou nastavit ve webu; PWM 30 Hz – 20 kHz
+//     s dopočítaným rozlišením, zvlášť pro OE a VN pin, nejkratší pulz; web ukazuje změřené hodnoty
 // =====================================================================
 
 #include <Arduino.h>
@@ -43,7 +45,8 @@
 #error "V platformio.ini musi byt build_flags = -DELEGANTOTA_USE_ASYNC_WEBSERVER=1"
 #endif
 
-#define FW_VERSION "2.11.1"
+#include "beta_checks.h"
+#define FW_VERSION "2.12.0"
 
 // ============ HARDWARE ============
 #define SDA_PIN 8
@@ -56,7 +59,7 @@ static constexpr uint8_t DEF_PIN_DIN1 = 3;     // driver digitronů 1–3
 static constexpr uint8_t DEF_PIN_DIN2 = 2;     // driver digitronů 4–6 (jen paralelně)
 static constexpr uint8_t DEF_PIN_OE   = 0;
 static constexpr uint8_t DEF_PIN_PWR  = 4;     // VN zdroj, SHDN step-upu (výchozí LOW = zapnutý)
-static constexpr uint8_t DEF_PIN_STR  = 2;     // STR (latch), výchozí aktivní v HIGH
+static constexpr uint8_t DEF_PIN_STR  = 2;     // STR (strobe), výchozí aktivní v HIGH
 static constexpr uint8_t PIN_NONE     = 0xFF;  // nezapojeno
 
 // GPIO vyvedené na ESP32-C3 SuperMini, které smí displej a VN zdroj použít.
@@ -94,26 +97,23 @@ static bool pinsValid(long clk, long din1, long din2, long oe, long str, long pw
   return add(clk) && add(din1) && (chain == CHAIN_SERIAL || add(din2)) && add(oe) && add(str) && add(pwr);
 }
 
-// STR (strobe / latch HV5222): po nasunutí všech bitů je krátký pulz převezme na výstupy najednou,
-// takže během přenosu nic neproblikne. Bez STR (nezapojený nebo trvale propustný) se výstupy mění
-// už během posouvání – proto je tam zhasnutí přes OE.
-static constexpr uint32_t SR_STR_US = 10;
+// Přenos do HV5222: výchozí časy [µs], všechny jdou změnit ve webu (Signály). Datasheet chce jen desítky
+// nanosekund (CLK 62, setup 25, hold 10) – brzdou jsou tranzistorové převodníky úrovní na 12 V, hlavně
+// jejich pomalá náběžná hrana. Tu musí pokrýt pulz CLK. Snímek do série trvá 64 × (setup + pulz + hold).
+static constexpr uint8_t  SR_SETUP_US = 1;    // data před stažením CLK (pak mají ještě celý pulz)
+static constexpr uint8_t  SR_PULSE_US = 8;    // CLK v LOW na straně ESP
+static constexpr uint8_t  SR_HOLD_US  = 2;    // aktivní hrana (sestupná na HV5222) je rychlá
+static constexpr uint16_t SR_WAIT_US  = 20;   // od zhasnutí přes OE do prvního bitu
+// STR: HV5222 podle datasheetu nemá latch – STR v LOW na driveru sepne VŠECHNY výstupy bez ohledu na OE.
+// Pulz po přenosu tak na okamžik rozsvítí všechny číslice; 0 = nepulzovat, jen držet klidovou úroveň.
+static constexpr uint8_t  SR_STR_US   = 10;
 
-// Časování posuvného registru [µs]. Bezpečně pomalé – i s tranzistorovými
-// převodníky úrovní. Snímek trvá 32 × (pulz + 3 µs), při 20 µs cca 0,75 ms.
-static constexpr uint32_t SR_SETUP_US = 1;    // data před stažením CLK (pak mají ještě celý pulz)
-static constexpr uint32_t SR_PULSE_US = 10;   // CLK v LOW – tranzistorový převodník má pomalou náběžnou hranu
-static constexpr uint32_t SR_HOLD_US  = 2;    // aktivní hrana (sestupná na HV5222) je rychlá
-
-// Jak často se snímek pošle znovu, i když se nezměnil (samooprava glitchů).
-static constexpr uint32_t DISPLAY_REFRESH_MS = 1000;
+// Jak často se snímek pošle znovu, i když se nezměnil (samooprava glitchů). 0 = jen při změně.
+static constexpr uint16_t DISPLAY_REFRESH_MS = 1000;
 
 // PWM jasu na OE
 static constexpr int   PWM_CHANNEL  = 0;
 static constexpr int   PWM_FREQ     = 1000;
-static constexpr int   PWM_RES      = 10;
-static constexpr int   PWM_MAX      = (1 << PWM_RES) - 1;
-static constexpr float BRIGHT_GAMMA = 1.0f;  // 1.0 = stejná lineární křivka jako fw 1.x (digitrony při krátkých pulzech nezapalují)
 
 // Starý firmware 1.x ukládal do RTC místní čas s chybným TZ (americká pravidla DST)
 static const char* LEGACY_TZ = "UTC-1DST";
@@ -182,7 +182,13 @@ struct Settings {
   // síť a systém
   String   hostname = "hodiny";
   uint8_t  txPower = 60;           // 0,25 dBm jednotky (60 = 15 dBm)
-  uint8_t  srPulse = 8;            // délka CLK pulzu v µs
+  uint8_t  srPulse = SR_PULSE_US;  // délka CLK pulzu v µs
+  uint8_t  srSetup = SR_SETUP_US;  // data před CLK [µs]
+  uint8_t  srHold = SR_HOLD_US;    // data po hraně CLK [µs]
+  uint8_t  srStr = SR_STR_US;      // délka pulzu STR [µs], 0 = nepulzovat
+  uint8_t  srRepeat = 1;           // kolikrát za sebou poslat každý snímek
+  uint16_t srWait = SR_WAIT_US;    // pauza po zhasnutí přes OE [µs]
+  uint16_t srRefresh = DISPLAY_REFRESH_MS;   // obnova nezměněného snímku [ms], 0 = vypnuto
   bool     srBlank = true;         // zhasnout přes OE během přenosu
   // zapojení desky
   uint8_t  pinClk  = DEF_PIN_CLK;
@@ -191,7 +197,7 @@ struct Settings {
   uint8_t  pinOe   = DEF_PIN_OE;   // PIN_NONE = nezapojené
   uint8_t  chain   = CHAIN_SERIAL;
   uint8_t  chainFirst = 0;         // do série: 1. driver za ESP řídí digitrony 1–3 (0) nebo 4–6 (1)
-  uint8_t  pinStr  = DEF_PIN_STR;  // STR (latch), PIN_NONE = nezapojený
+  uint8_t  pinStr  = DEF_PIN_STR;  // STR (strobe), PIN_NONE = nezapojený
   bool     strHigh = true;         // aktivní (propustná) úroveň STR na pinu ESP: HIGH / LOW
   uint8_t  pinPwr  = DEF_PIN_PWR;  // VN zdroj, PIN_NONE = nezapojený
   bool     pwrHigh = false;        // úroveň, která VN zdroj zapíná: HIGH / LOW
@@ -202,7 +208,9 @@ struct Settings {
   uint8_t  omap[OMAP_N];             // mapování výstupů, viz defaultOmap
   uint8_t  colOut[2] = {OUT_NONE, OUT_NONE};   // výstupy dvojteček
   uint8_t  colMode = COL_BLINK;
-  uint16_t pwmFreq = PWM_FREQ;       // frekvence PWM jasu [Hz]
+  uint16_t pwmFreq = PWM_FREQ;       // frekvence PWM jasu přes OE [Hz]
+  uint16_t hvFreq = PWM_FREQ;        // frekvence PWM při stmívání přes VN pin [Hz]
+  uint16_t minOnUs = 0;              // nejkratší rozsvícení v periodě [µs], 0 = neomezovat
   uint8_t  dimMode = 0;              // 0 = stmívání přes OE, 1 = přes VN pin
   uint8_t  maxBright = 100;          // strop jasu [% výkonu] – 100 % posuvníku = maxBright % střídy
 };
@@ -301,6 +309,7 @@ static bool minuteInWindow(uint16_t m, uint16_t from, uint16_t to) {
 // =====================================================================
 static int appliedDuty = -1;
 static uint16_t gPwmFreq = PWM_FREQ;          // frekvence PWM jasu (nastavení "pwmfreq")
+static uint8_t  gPwmBits = 10;                // rozlišení střídy, dopočítá se z frekvence (pwmBitsFor)
 
 // Aktuální zapojení displeje (mění ho jen hlavní smyčka: nastavení nebo hledání zapojení)
 static uint8_t gClk = PIN_NONE, gDin1 = PIN_NONE, gDin2 = PIN_NONE, gOe = PIN_NONE, gStr = PIN_NONE;
@@ -311,7 +320,7 @@ static bool    pwmOn = false;                // PWM jasu je připojené na gOe
 static void pwmAttach() {
   if (gOe == PIN_NONE) return;
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-  ledcAttach(gOe, gPwmFreq, PWM_RES);
+  ledcAttach(gOe, gPwmFreq, gPwmBits);
   if (appliedDuty >= 0) ledcWrite(gOe, appliedDuty);
 #else
   ledcAttachPin(gOe, PWM_CHANNEL);
@@ -377,34 +386,45 @@ namespace disp {
     if (clrMask) REG_WRITE(GPIO_OUT_W1TC_REG, clrMask);
   }
 
-  volatile uint8_t pulseUs = SR_PULSE_US;  // kopie cur.srPulse
-  volatile bool    blankOe = true;         // kopie cur.srBlank
+  // Časování přenosu – kopie nastavení, mění ho jen hlavní smyčka
+  uint8_t  setupUs = SR_SETUP_US, pulseUs = SR_PULSE_US, holdUs = SR_HOLD_US, strUs = SR_STR_US, repeat = 1;
+  uint16_t waitUs = SR_WAIT_US, refreshMs = DISPLAY_REFRESH_MS;
+  bool     blankOe = true;                 // zhasnout přes OE během přenosu
+  volatile uint32_t txUs = 0;              // změřená délka posledního přenosu [µs] (do stavu pro web)
+  volatile uint32_t txCount = 0;
+
+  void setTiming(const Settings& s) {
+    if (setupUs == s.srSetup && pulseUs == s.srPulse && holdUs == s.srHold && strUs == s.srStr && repeat == s.srRepeat &&
+        waitUs == s.srWait && refreshMs == s.srRefresh && blankOe == s.srBlank) return;
+    setupUs = s.srSetup; pulseUs = s.srPulse; holdUs = s.srHold; strUs = s.srStr; repeat = s.srRepeat;
+    waitUs = s.srWait; refreshMs = s.srRefresh; blankOe = s.srBlank;
+    hasFrame = false;                      // pošli snímek hned novým způsobem
+  }
 
   // Pošle nbits bitů od nejvyššího: proud a1 na piny m1, proud a2 na piny m2 (obě linky současně).
   // Logika na DIN je invertovaná (bit 1 = pin LOW), aktivní hrana je přechod CLK LOW -> HIGH
   // na straně ESP. Data se mění jen když je CLK v klidu (HIGH) a drží se stabilní před i po hraně.
   void sendRaw(uint32_t mc, uint32_t m1, uint64_t a1, uint32_t m2, uint64_t a2, int nbits) {
-    const uint32_t pulse = pulseUs;
     for (int i = nbits - 1; i >= 0; --i) {
       uint32_t set = 0, clr = 0;
       if ((a1 >> i) & 1) clr |= m1; else set |= m1;
       if ((a2 >> i) & 1) clr |= m2; else set |= m2;
       pins(set, clr);
-      delayMicroseconds(SR_SETUP_US);
+      delayMicroseconds(setupUs);
       pins(0, mc);                       // CLK LOW (neaktivní hrana)
-      delayMicroseconds(pulse);
+      delayMicroseconds(pulseUs);
       pins(mc, 0);                       // CLK HIGH (aktivní hrana)
-      delayMicroseconds(SR_HOLD_US);     // hold – data se ještě nemění
+      delayMicroseconds(holdUs);         // hold – data se ještě nemění
     }
     pins(m1 | m2, 0);                    // klidový stav datových linek
   }
 
-  // Pulz na STR: nasunuté bity se převezmou na výstupy driverů.
-  void strobe(uint8_t pin, bool activeHigh) {
-    if (pin == PIN_NONE) return;
+  // Pulz na STR po přenosu (us = 0: nepulzovat), viz SR_STR_US.
+  void strobe(uint8_t pin, bool activeHigh, uint8_t us) {
+    if (pin == PIN_NONE || !us) return;
     delayMicroseconds(SR_HOLD_US);
     digitalWrite(pin, activeHigh ? HIGH : LOW);
-    delayMicroseconds(SR_STR_US);
+    delayMicroseconds(us);
     digitalWrite(pin, activeHigh ? LOW : HIGH);
   }
 
@@ -418,14 +438,19 @@ namespace disp {
   void sendFrames(uint32_t f1, uint32_t f2) {
     if (gClk == PIN_NONE || gDin1 == PIN_NONE) return;
     const bool blank = blankOe && pwmOn && appliedDuty >= 0;
-    if (blank) { oeForceOff(); delayMicroseconds(20); }
+    const int64_t t0 = esp_timer_get_time();
+    if (blank) { oeForceOff(); delayMicroseconds(waitUs); }
 
     const uint32_t mc = 1UL << gClk;               // GPIO_OK jsou všechny < 32
-    if (gChain == CHAIN_SERIAL) sendRaw(mc, 1UL << gDin1, chainStream(f1, f2), 0, 0, 64);
-    else sendRaw(mc, 1UL << gDin1, f1, gDin2 == PIN_NONE ? 0 : 1UL << gDin2, f2, 32);
-    strobe(gStr, gStrHigh);
+    for (uint8_t n = 0; n < repeat; n++) {
+      if (gChain == CHAIN_SERIAL) sendRaw(mc, 1UL << gDin1, chainStream(f1, f2), 0, 0, 64);
+      else sendRaw(mc, 1UL << gDin1, f1, gDin2 == PIN_NONE ? 0 : 1UL << gDin2, f2, 32);
+      strobe(gStr, gStrHigh, strUs);
+    }
 
     if (blank) { delayMicroseconds(SR_HOLD_US); oeRestore(); }
+    txUs = (uint32_t)(esp_timer_get_time() - t0);
+    txCount = txCount + 1;
   }
 
   void build(const int8_t d[6], uint32_t& f1, uint32_t& f2) {
@@ -448,7 +473,7 @@ namespace disp {
   void showRaw(uint32_t f1, uint32_t f2, bool force = false) {
     uint32_t now = millis();
     if (!force && hasFrame && f1 == lastF1 && f2 == lastF2 &&
-        now - lastSendMs < DISPLAY_REFRESH_MS) return;
+        (!refreshMs || now - lastSendMs < refreshMs)) return;
     sendFrames(f1, f2);
     lastF1 = f1; lastF2 = f2; lastSendMs = now; hasFrame = true;
   }
@@ -472,7 +497,11 @@ namespace disp {
 // Stmívání: přes OE (PWM na BL driverů) nebo přes VN pin (PWM na SHDN step-upu, OE pak trvale svítí).
 static constexpr int HV_PWM_CHANNEL = 2;      // jiný časovač než PWM_CHANNEL (kanály 0/1 sdílí časovač)
 static bool gDimHv = false;                   // true = stmívá se přes VN pin
-static int  hvOnDuty = PWM_MAX;               // podíl "VN zapnutý" 0..PWM_MAX
+static uint16_t gHvFreq = PWM_FREQ;           // frekvence PWM na VN pinu (nastavení "hvfreq")
+static uint8_t  gHvBits = 10;
+static uint16_t gMinOn = 0;                   // nejkratší rozsvícení v periodě [µs]
+static volatile uint32_t gPwmHz = 0, gHvHz = 0;   // běžící frekvence, 0 = čip ji odmítl nastavit
+static int  hvOnDuty = -1;                    // podíl "VN zapnutý" v krocích PWM, -1 = trvale
 static bool hvPwmAttached = false;
 static int  hvApplied = -1;
 static uint8_t gPwr = PIN_NONE;
@@ -480,8 +509,11 @@ static bool    gPwrHigh = true;
 
 void pwmInit() {
 #if ESP_ARDUINO_VERSION_MAJOR < 3
-  ledcSetup(PWM_CHANNEL, gPwmFreq, PWM_RES);   // pin se připojí v setDisplayPins
-  ledcSetup(HV_PWM_CHANNEL, gPwmFreq, PWM_RES);
+  // ledcSetup vrací Hz useknuté dolů (30 -> 29), proto se z něj bere jen úspěch
+  gPwmHz = ledcSetup(PWM_CHANNEL, gPwmFreq, gPwmBits) ? gPwmFreq : 0;   // pin se připojí v setDisplayPins
+  gHvHz  = ledcSetup(HV_PWM_CHANNEL, gHvFreq, gHvBits) ? gHvFreq : 0;
+#else
+  gPwmHz = gPwmFreq; gHvHz = gHvFreq;
 #endif
 }
 
@@ -500,10 +532,11 @@ static void hvPwmDetach() {
 static void hvOutput() {
   if (gPwr == PIN_NONE) return;
   const bool on = hvApplied == 1;
-  if (on && gDimHv && hvOnDuty < PWM_MAX) {
-    const int d = gPwrHigh ? hvOnDuty : PWM_MAX - hvOnDuty;
+  const int top = pwmTop(gHvBits);
+  if (on && gDimHv && hvOnDuty >= 0 && hvOnDuty < top) {
+    const int d = gPwrHigh ? hvOnDuty : top - hvOnDuty;
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
-    if (!hvPwmAttached) { ledcAttach(gPwr, gPwmFreq, PWM_RES); hvPwmAttached = true; }
+    if (!hvPwmAttached) { ledcAttach(gPwr, gHvFreq, gHvBits); hvPwmAttached = true; }
     ledcWrite(gPwr, d);
 #else
     if (!hvPwmAttached) { ledcAttachPin(gPwr, HV_PWM_CHANNEL); hvPwmAttached = true; }
@@ -515,20 +548,6 @@ static void hvOutput() {
   }
 }
 
-void setPwmFreq(uint16_t f) {
-  if (f == gPwmFreq) return;
-  gPwmFreq = f;
-#if ESP_ARDUINO_VERSION_MAJOR >= 3
-  if (pwmOn) { ledcChangeFrequency(gOe, f, PWM_RES); if (appliedDuty >= 0) ledcWrite(gOe, appliedDuty); }
-  if (hvPwmAttached) ledcChangeFrequency(gPwr, f, PWM_RES);
-#else
-  ledcChangeFrequency(PWM_CHANNEL, f, PWM_RES);
-  if (appliedDuty >= 0) ledcWrite(PWM_CHANNEL, appliedDuty);
-  ledcChangeFrequency(HV_PWM_CHANNEL, f, PWM_RES);
-#endif
-  hvOutput();
-}
-
 static int lastBrightPct = -1;
 static uint8_t gMaxBright = 100;              // kopie cur.maxBright
 
@@ -538,17 +557,17 @@ void applyBrightness(uint8_t pct) {
   const int key = pct * 1000 + gMaxBright;  // změna stropu = přepočítat
   if (key == lastBrightPct) return;
   lastBrightPct = key;
-  int on = 0;
-  if (pct > 0) {
-    float lin = powf(pct / 100.0f, BRIGHT_GAMMA) * gMaxBright / 100.0f;
-    on = (int)lroundf(lin * PWM_MAX);
-    if (on < 1) on = 1;
+  const int top = pwmTop(gPwmBits);
+  int oeOn;
+  if (gDimHv) {                            // OE naplno, 0 % = zhasnout i přes OE
+    hvOnDuty = brightTicks(pct, gMaxBright, gMinOn, gHvFreq, gHvBits);
+    oeOn = pct > 0 ? top : 0;
+  } else {
+    hvOnDuty = -1;
+    oeOn = brightTicks(pct, gMaxBright, gMinOn, gPwmFreq, gPwmBits);
   }
-  int oeOn = on;
-  if (gDimHv) { hvOnDuty = on; oeOn = pct > 0 ? PWM_MAX : 0; }   // OE naplno, 0 % = zhasnout i přes OE
-  else hvOnDuty = PWM_MAX;
   hvOutput();
-  int duty = PWM_MAX - oeOn;               // OE aktivní v LOW (jako ve fw 1.x)
+  const int duty = top - oeOn;             // OE aktivní v LOW (jako ve fw 1.x)
   if (duty == appliedDuty) return;
   appliedDuty = duty;
 #if ESP_ARDUINO_VERSION_MAJOR >= 3
@@ -556,6 +575,40 @@ void applyBrightness(uint8_t pct) {
 #else
   ledcWrite(PWM_CHANNEL, duty);
 #endif
+}
+
+// Frekvence a nejkratší pulz. Rozlišení se dopočítá, takže se vždy přepočítá i střída; aby stará střída
+// s novým rozlišením neproblikla naplno, je displej (i VN pin) po dobu změny zhasnutý.
+void setPwm(uint16_t oeHz, uint16_t hvHz, uint16_t minOnUs) {
+  const bool oeCh = oeHz != gPwmFreq, hvCh = hvHz != gHvFreq;
+  if (!oeCh && !hvCh && minOnUs == gMinOn) return;
+  gMinOn = minOnUs;
+  const bool wasOn = pwmOn;
+  if (oeCh && wasOn) oeForceOff();
+  if (hvCh && hvPwmAttached) { hvPwmDetach(); digitalWrite(gPwr, gPwrHigh ? LOW : HIGH); }
+  gPwmFreq = oeHz; gPwmBits = pwmBitsFor(oeHz);
+  gHvFreq  = hvHz; gHvBits  = pwmBitsFor(hvHz);
+#if ESP_ARDUINO_VERSION_MAJOR < 3
+  if (oeCh) gPwmHz = ledcSetup(PWM_CHANNEL, gPwmFreq, gPwmBits) ? gPwmFreq : 0;
+  if (hvCh) gHvHz  = ledcSetup(HV_PWM_CHANNEL, gHvFreq, gHvBits) ? gHvFreq : 0;
+#else
+  gPwmHz = gPwmFreq; gHvHz = gHvFreq;
+#endif
+  lastBrightPct = -1;
+  if (oeCh) appliedDuty = -1;
+  applyBrightness(curBrightness);
+  if (oeCh && wasOn) {
+    delay(2000 / oeHz + 1);                // nová střída platí až od další periody
+    oeRestore();
+  }
+}
+
+// Jak dlouho digitrony svítí v jedné periodě [µs] – pro web
+static float pwmOnUs() {
+  const int top = pwmTop(gDimHv ? gHvBits : gPwmBits);
+  const uint32_t hz = gDimHv ? gHvHz : gPwmHz;
+  const int on = gDimHv ? hvOnDuty : (appliedDuty < 0 ? 0 : top - appliedDuty);
+  return hz && on > 0 ? on * 1e6f / ((float)(top + 1) * hz) : 0;
 }
 
 void setDimHv(bool hv) {
@@ -612,6 +665,12 @@ void loadSettings() {
   s.txPower        = prefs.getUChar("txpow", s.txPower);
   s.srPulse        = prefs.getUChar("srpulse", s.srPulse);
   s.srBlank        = prefs.getBool("srblank", s.srBlank);
+  s.srSetup        = prefs.getUChar("srsetup", s.srSetup);
+  s.srHold         = prefs.getUChar("srhold", s.srHold);
+  s.srStr          = prefs.getUChar("srstr", s.srStr);
+  s.srRepeat       = prefs.getUChar("srrep", s.srRepeat);
+  s.srWait         = prefs.getUShort("srwait", s.srWait);
+  s.srRefresh      = prefs.getUShort("srrefr", s.srRefresh);
   s.pinClk         = prefs.getUChar("pclk", s.pinClk);
   s.pinDin1        = prefs.getUChar("pdin1", s.pinDin1);
   s.pinDin2        = prefs.getUChar("pdin2", s.pinDin2);
@@ -634,6 +693,8 @@ void loadSettings() {
         for (int k = 0; k < 10; k++) s.omap[i * 10 + (cm[k] - '0')] = pinMap[i][k] + (i < 3 ? 0 : 32);
   }
   s.pwmFreq        = prefs.getUShort("pwmfreq", s.pwmFreq);
+  s.hvFreq         = prefs.getUShort("hvfreq", s.pwmFreq);    // do 2.11 měl VN pin stejnou frekvenci jako OE
+  s.minOnUs        = prefs.getUShort("minon", s.minOnUs);
   s.colOut[0]      = prefs.getUChar("col1", s.colOut[0]);
   s.colOut[1]      = prefs.getUChar("col2", s.colOut[1]);
   s.colMode        = prefs.getUChar("colmode", s.colMode);
@@ -654,12 +715,20 @@ void loadSettings() {
   s.deepHour    = min<uint8_t>(s.deepHour, 23);
   s.deepMinutes = constrain(s.deepMinutes, 1, 30);
   s.txPower     = constrain(s.txPower, 8, 78);
-  s.srPulse     = constrain(s.srPulse, 6, 25);
+  s.srPulse     = constrain(s.srPulse, 1, 200);
+  s.srSetup     = min<uint8_t>(s.srSetup, 50);
+  s.srHold      = min<uint8_t>(s.srHold, 50);
+  s.srStr       = min<uint8_t>(s.srStr, 200);
+  s.srRepeat    = constrain(s.srRepeat, 1, 3);
+  s.srWait      = min<uint16_t>(s.srWait, 1000);
+  s.srRefresh   = min<uint16_t>(s.srRefresh, 60000);
   if (s.hostname.length() == 0) s.hostname = "hodiny";
   for (uint8_t& o : s.omap) if (o > 63) o = OUT_NONE;
   for (uint8_t& o : s.colOut) if (o > 63) o = OUT_NONE;
   if (s.colMode > COL_BLINK) s.colMode = COL_BLINK;
-  s.pwmFreq     = constrain(s.pwmFreq, 50, 5000);
+  s.pwmFreq     = constrain(s.pwmFreq, 30, 20000);
+  s.hvFreq      = constrain(s.hvFreq, 50, 5000);
+  s.minOnUs     = min<uint16_t>(s.minOnUs, 1000);
   if (s.chain > CHAIN_SERIAL) s.chain = CHAIN_PARALLEL;
   s.chainFirst  = s.chainFirst ? 1 : 0;
   i2cBusy = s.rtcOn;                       // volí se jen při startu
@@ -700,6 +769,12 @@ void saveSettings(const Settings& s) {
   prefs.putUChar("txpow", s.txPower);
   prefs.putUChar("srpulse", s.srPulse);
   prefs.putBool("srblank", s.srBlank);
+  prefs.putUChar("srsetup", s.srSetup);
+  prefs.putUChar("srhold", s.srHold);
+  prefs.putUChar("srstr", s.srStr);
+  prefs.putUChar("srrep", s.srRepeat);
+  prefs.putUShort("srwait", s.srWait);
+  prefs.putUShort("srrefr", s.srRefresh);
   prefs.putUChar("pclk", s.pinClk);
   prefs.putUChar("pdin1", s.pinDin1);
   prefs.putUChar("pdin2", s.pinDin2);
@@ -719,6 +794,8 @@ void saveSettings(const Settings& s) {
   prefs.putUChar("colmode", s.colMode);
   prefs.remove("cmap");
   prefs.putUShort("pwmfreq", s.pwmFreq);
+  prefs.putUShort("hvfreq", s.hvFreq);
+  prefs.putUShort("minon", s.minOnUs);
   prefs.putUChar("dimmode", s.dimMode);
   prefs.putUChar("maxbright", s.maxBright);
   prefs.end();
@@ -774,7 +851,7 @@ void startRtcAlign() {
 }
 
 void updateRtcAlign() {
-  if (!rtcAlign.active) return;
+  if (!rtcAlign.active || ntpEvent || reqSetTime || rtcWritePending) return;
   uint32_t now = millis();
   if (now - rtcAlign.lastPollMs < 4) return;
   rtcAlign.lastPollMs = now;
@@ -794,9 +871,10 @@ void updateRtcAlign() {
   int64_t diff  = sysUs - rtcUs;
   if (!timeIsValid() || diff > 30000 || diff < -30000) {
     struct timeval nt = { (time_t)t.unixtime(), 0 };
+    if (ntpEvent || reqSetTime) return;
     settimeofday(&nt, nullptr);
+    timeSrc = SRC_RTC;
   }
-  if (timeSrc == SRC_NONE) timeSrc = SRC_RTC;
 }
 
 void writeRtcNow(uint32_t epoch) {
@@ -1353,7 +1431,7 @@ static void scanFrameStr() {
   const uint32_t mc = 1UL << scan.clk;
   if (gChain == CHAIN_SERIAL) disp::sendRaw(mc, 1UL << scan.din1, disp::chainStream(f1, f2), 0, 0, 64);
   else disp::sendRaw(mc, 1UL << scan.din1, f1, scan.din2 == PIN_NONE ? 0 : 1UL << scan.din2, f2, 32);
-  if (show) disp::strobe(scan.str, scan.strHigh);   // prázdný snímek se nepřevezme
+  if (show) disp::strobe(scan.str, scan.strHigh, SR_STR_US);   // prázdný snímek se nepřevezme
 }
 
 static void scanFrame() {
@@ -1615,7 +1693,7 @@ String statusJson() {
   bool staUp = WiFi.status() == WL_CONNECTED;
 
   String j;
-  j.reserve(700);
+  j.reserve(1100);
   j += "{\"valid\":"; j += timeIsValid() ? "true" : "false";
   j += ",\"epoch\":"; j += (uint32_t)t;
   j += ",\"ms\":"; j += (uint32_t)(tv.tv_usec / 1000);
@@ -1667,6 +1745,13 @@ String statusJson() {
   j += ",\"str\":"; j += pinJ(scan.str);
   j += ",\"strhi\":"; j += scan.strHigh ? "true" : "false";
   j += "}";
+  // skutečné hodnoty: změřená délka přenosu, frekvence, délka rozsvícení v periodě
+  j += ",\"tx\":{\"us\":"; j += disp::txUs;
+  j += ",\"n\":"; j += disp::txCount;
+  j += "},\"pwm\":{\"hz\":"; j += gDimHv ? gHvHz : gPwmHz;
+  j += ",\"bits\":"; j += gDimHv ? gHvBits : gPwmBits;
+  j += ",\"on\":"; j += String(pwmOnUs(), 1);
+  j += "}";
   j += ",\"hasRtc\":"; j += i2cBusy ? "true" : "false";
   j += "}";
   return j;
@@ -1678,7 +1763,7 @@ String configJson() {
   bool hasPass;
   { CfgLock l; s = cfg; ssid = wifiSsid; hasPass = wifiPass.length() > 0; }
   String j;
-  j.reserve(600);
+  j.reserve(1300);
   j += "{\"ntp1\":\"" + jsonEscape(s.ntp1) + "\"";
   j += ",\"ntp2\":\"" + jsonEscape(s.ntp2) + "\"";
   j += ",\"tz\":\"" + jsonEscape(s.tz) + "\"";
@@ -1700,6 +1785,12 @@ String configJson() {
   j += ",\"txpow\":" + String(s.txPower);
   j += ",\"srpulse\":" + String(s.srPulse);
   j += ",\"srblank\":" + String(s.srBlank ? "true" : "false");
+  j += ",\"srsetup\":" + String(s.srSetup);
+  j += ",\"srhold\":" + String(s.srHold);
+  j += ",\"srstr\":" + String(s.srStr);
+  j += ",\"srrep\":" + String(s.srRepeat);
+  j += ",\"srwait\":" + String(s.srWait);
+  j += ",\"srrefr\":" + String(s.srRefresh);
   j += ",\"pclk\":" + String(s.pinClk);
   j += ",\"pdin1\":" + String(s.pinDin1);
   j += ",\"pdin2\":" + String(s.pinDin2);
@@ -1715,6 +1806,8 @@ String configJson() {
   for (int k = 0; k < OMAP_N; k++) { if (k) j += ","; j += s.omap[k] > 63 ? -1 : (int)s.omap[k]; }
   j += "]";
   j += ",\"pwmfreq\":" + String(s.pwmFreq);
+  j += ",\"hvfreq\":" + String(s.hvFreq);
+  j += ",\"minon\":" + String(s.minOnUs);
   j += ",\"dimmode\":" + String(s.dimMode);
   j += ",\"maxbright\":" + String(s.maxBright);
   j += ",\"gpios\":[";
@@ -1744,40 +1837,53 @@ static bool validHostname(const String& h) {
 void handleConfigPost(AsyncWebServerRequest* r) {
   String sv; long iv; bool bv;
   String err;
+  auto readInt = [&](const char* name, long& value, long lo, long hi) {
+    String raw;
+    if (!argStr(r, name, raw)) return false;
+    if (parseSetting(raw.c_str(), lo, hi, value)) return true;
+    err = String("Neplatná hodnota pole ") + name;
+    return false;
+  };
   {
     CfgLock l;
     Settings s = cfg;
     if (argStr(r, "ntp1", sv)) { if (sv.length() && sv.length() < 63) s.ntp1 = sv; else err = "Neplatný NTP server"; }
     if (argStr(r, "ntp2", sv)) { if (sv.length() < 63) s.ntp2 = sv; }
     if (argStr(r, "tz", sv))   { if (sv.length() >= 3 && sv.length() < 63) s.tz = sv; else err = "Neplatné časové pásmo"; }
-    if (argInt(r, "ntpint", iv, 15, 1440)) s.ntpIntervalMin = iv;
-    if (argInt(r, "bright", iv, 0, 100)) s.bright = iv;
+    if (readInt("ntpint", iv, 15, 1440)) s.ntpIntervalMin = iv;
+    if (readInt("bright", iv, 0, 100)) s.bright = iv;
     if (argBool(r, "hidezero", bv)) s.hideZero = bv;
     if (argBool(r, "showdate", bv)) s.showDate = bv;
     if (argBool(r, "nighton", bv)) s.nightOn = bv;
-    if (argInt(r, "nfrom", iv, 0, 1439)) s.nightFrom = iv;
-    if (argInt(r, "nto", iv, 0, 1439)) s.nightTo = iv;
-    if (argInt(r, "nbright", iv, 0, 100)) s.nightBright = iv;
+    if (readInt("nfrom", iv, 0, 1439)) s.nightFrom = iv;
+    if (readInt("nto", iv, 0, 1439)) s.nightTo = iv;
+    if (readInt("nbright", iv, 0, 100)) s.nightBright = iv;
     if (argBool(r, "nhvoff", bv)) s.nightHvOff = bv;
-    if (argInt(r, "clean", iv, 0, 3)) s.cleanMode = iv;
-    if (argInt(r, "cleanfx", iv, 0, 10)) s.cleanFx = iv;
+    if (readInt("clean", iv, 0, 3)) s.cleanMode = iv;
+    if (readInt("cleanfx", iv, 0, 10)) s.cleanFx = iv;
     if (argBool(r, "deepon", bv)) s.deepOn = bv;
-    if (argInt(r, "deeph", iv, 0, 23)) s.deepHour = iv;
-    if (argInt(r, "deepm", iv, 1, 30)) s.deepMinutes = iv;
+    if (readInt("deeph", iv, 0, 23)) s.deepHour = iv;
+    if (readInt("deepm", iv, 1, 30)) s.deepMinutes = iv;
     if (argStr(r, "host", sv)) { if (validHostname(sv)) s.hostname = sv; else err = "Neplatný název (a-z, 0-9, -)"; }
-    if (argInt(r, "txpow", iv, 8, 78)) s.txPower = iv;
-    if (argInt(r, "srpulse", iv, 6, 25)) s.srPulse = iv;
+    if (readInt("txpow", iv, 8, 78)) s.txPower = iv;
+    if (readInt("srpulse", iv, 1, 200)) s.srPulse = iv;
+    if (readInt("srsetup", iv, 0, 50)) s.srSetup = iv;
+    if (readInt("srhold", iv, 0, 50)) s.srHold = iv;
+    if (readInt("srstr", iv, 0, 200)) s.srStr = iv;
+    if (readInt("srrep", iv, 1, 3)) s.srRepeat = iv;
+    if (readInt("srwait", iv, 0, 1000)) s.srWait = iv;
+    if (readInt("srrefr", iv, 0, 60000)) s.srRefresh = iv;
     if (argBool(r, "srblank", bv)) s.srBlank = bv;
     {
       long pc = s.pinClk, p1 = s.pinDin1, p2 = s.pinDin2, po = pinJ(s.pinOe), ps = pinJ(s.pinStr), pp = pinJ(s.pinPwr), ch = s.chain;
       bool given = false;
-      if (argInt(r, "pstr", iv, -1, 99))  { ps = iv; given = true; }
-      if (argInt(r, "pclk", iv, -1, 99))  { pc = iv; given = true; }
-      if (argInt(r, "pdin1", iv, -1, 99)) { p1 = iv; given = true; }
-      if (argInt(r, "pdin2", iv, -1, 99)) { p2 = iv; given = true; }
-      if (argInt(r, "poe", iv, -1, 99))   { po = iv; given = true; }
-      if (argInt(r, "ppwr", iv, -1, 99))  { pp = iv; given = true; }
-      if (argInt(r, "chain", iv, 0, 1))   { ch = iv; given = true; }
+      if (readInt("pstr", iv, -1, 99))  { ps = iv; given = true; }
+      if (readInt("pclk", iv, -1, 99))  { pc = iv; given = true; }
+      if (readInt("pdin1", iv, -1, 99)) { p1 = iv; given = true; }
+      if (readInt("pdin2", iv, -1, 99)) { p2 = iv; given = true; }
+      if (readInt("poe", iv, -1, 99))   { po = iv; given = true; }
+      if (readInt("ppwr", iv, -1, 99))  { pp = iv; given = true; }
+      if (readInt("chain", iv, 0, 1))   { ch = iv; given = true; }
       if (given) {
         if (pinsValid(pc, p1, p2, po, ps, pp, ch)) {
           s.pinClk = pc; s.pinDin1 = p1; s.pinOe = po < 0 ? PIN_NONE : po; s.chain = ch;
@@ -1789,31 +1895,34 @@ void handleConfigPost(AsyncWebServerRequest* r) {
         }
       }
     }
-    if (argInt(r, "chfirst", iv, 0, 1)) s.chainFirst = iv;
+    if (readInt("chfirst", iv, 0, 1)) s.chainFirst = iv;
     if (argBool(r, "strhi", bv)) s.strHigh = bv;
     if (argBool(r, "pwrhi", bv)) s.pwrHigh = bv;
-    if (argBool(r, "rtcon", bv)) {
-      const uint8_t ps[6] = {s.pinClk, s.pinDin1, s.chain == CHAIN_PARALLEL ? s.pinDin2 : PIN_NONE, s.pinOe, s.pinStr,
-                             s.pinPwr};
-      bool i2cUsed = false;
-      for (uint8_t q : ps) if (q == SDA_PIN || q == SCL_PIN) i2cUsed = true;
-      if (bv && i2cUsed) err = "RTC potřebuje GPIO 8 a 9 – nejdřív je uvolni v zapojení displeje";
-      else s.rtcOn = bv;
+    if (argBool(r, "rtcon", bv)) s.rtcOn = bv;
+    if (s.rtcOn) {
+      const uint8_t ps[] = {s.pinClk, s.pinDin1, s.pinDin2, s.pinOe, s.pinStr, s.pinPwr};
+      for (int i = 0; i < 6; ++i) {
+        if (i == 2 && s.chain != CHAIN_PARALLEL) continue;
+        if (ps[i] == SDA_PIN || ps[i] == SCL_PIN)
+          err = "RTC potřebuje GPIO 8 a 9 – nejdřív je uvolni v zapojení displeje";
+      }
     }
     if (argStr(r, "otauser", sv)) s.otaUser = sv;
     if (argStr(r, "otapass", sv) && sv.length()) s.otaPass = sv;
     if (argBool(r, "otaclear", bv) && bv) { s.otaUser = ""; s.otaPass = ""; }
-    if (argInt(r, "pwmfreq", iv, 50, 5000)) s.pwmFreq = iv;
-    if (argInt(r, "dimmode", iv, 0, 1)) s.dimMode = iv;
-    if (argInt(r, "maxbright", iv, 1, 100) && iv != s.maxBright) {
+    if (readInt("pwmfreq", iv, 30, 20000)) s.pwmFreq = iv;
+    if (readInt("hvfreq", iv, 50, 5000)) s.hvFreq = iv;
+    if (readInt("minon", iv, 0, 1000)) s.minOnUs = iv;
+    if (readInt("dimmode", iv, 0, 1)) s.dimMode = iv;
+    if (readInt("maxbright", iv, 1, 100) && iv != s.maxBright) {
       // stejný skutečný jas: posuvníky přepočítat na nový strop (pokud nejsou v tomtéž požadavku)
       if (!r->hasParam("bright", true))  s.bright      = constrain(lroundf(s.bright * s.maxBright / (float)iv), s.bright ? 1 : 0, 100);
       if (!r->hasParam("nbright", true)) s.nightBright = constrain(lroundf(s.nightBright * s.maxBright / (float)iv), s.nightBright ? 1 : 0, 100);
       s.maxBright = iv;
     }
-    if (argInt(r, "col1", iv, -1, 99)) s.colOut[0] = (iv < 0 || iv > 63) ? OUT_NONE : iv;
-    if (argInt(r, "col2", iv, -1, 99)) s.colOut[1] = (iv < 0 || iv > 63) ? OUT_NONE : iv;
-    if (argInt(r, "colmode", iv, 0, 2)) s.colMode = iv;
+    if (readInt("col1", iv, -1, 99)) s.colOut[0] = (iv < 0 || iv > 63) ? OUT_NONE : iv;
+    if (readInt("col2", iv, -1, 99)) s.colOut[1] = (iv < 0 || iv > 63) ? OUT_NONE : iv;
+    if (readInt("colmode", iv, 0, 2)) s.colMode = iv;
     if (argStr(r, "omap", sv)) {
       uint8_t m[OMAP_N];
       int n = 0;
@@ -2068,13 +2177,10 @@ void applyConfigChanges() {
   if (prev.pinPwr != cur.pinPwr || prev.pwrHigh != cur.pwrHigh) setPwrPin(cur.pinPwr, cur.pwrHigh);
   if (first || memcmp(prev.omap, cur.omap, OMAP_N)) { memcpy(gOutMap, cur.omap, OMAP_N); disp::hasFrame = false; }
   if (first || memcmp(prev.colOut, cur.colOut, 2)) { gColOut[0] = cur.colOut[0]; gColOut[1] = cur.colOut[1]; disp::hasFrame = false; }
-  if (first || prev.pwmFreq != cur.pwmFreq) setPwmFreq(cur.pwmFreq);
   if (first || prev.dimMode != cur.dimMode) setDimHv(cur.dimMode == 1);
   gMaxBright = cur.maxBright;              // applyBrightness přepočítá sám (klíč obsahuje strop)
-  if (disp::pulseUs != cur.srPulse || disp::blankOe != cur.srBlank) {
-    disp::pulseUs = cur.srPulse; disp::blankOe = cur.srBlank;
-    disp::hasFrame = false;                // pošli snímek hned novým způsobem
-  }
+  setPwm(cur.pwmFreq, cur.hvFreq, cur.minOnUs);
+  disp::setTiming(cur);
   if (first || prev.ntp1 != cur.ntp1 || prev.ntp2 != cur.ntp2 || prev.tz != cur.tz ||
       prev.ntpIntervalMin != cur.ntpIntervalMin) {
     startSntp();                           // nastaví i TZ
@@ -2110,7 +2216,8 @@ void handleRequests() {
     ntpEvent = false;
     timeSrc = SRC_NTP;
     lastNtpEpoch = lastSyncEpoch = (uint32_t)time(nullptr);
-    rtcWritePending = true;                // zapíše se na hraně další sekundy
+    rtcAlign.active = false;
+    rtcWritePending = rtcOk;                // zapíše se na hraně další sekundy
   }
 
   if (reqSetTime) {
@@ -2119,7 +2226,8 @@ void handleRequests() {
     settimeofday(&tv, nullptr);
     timeSrc = SRC_MANUAL;
     lastSyncEpoch = reqSetEpoch;
-    rtcWritePending = true;
+    rtcAlign.active = false;
+    rtcWritePending = rtcOk;
   }
 
   if (reqClean) { reqClean = false; startCleanAnim(reqCleanFx); }
@@ -2171,11 +2279,6 @@ int    lastMinute = -1;
 uint32_t lastTempMs = 0;
 
 void onSecond(time_t t) {
-  if (rtcWritePending) {
-    rtcWritePending = false;
-    writeRtcNow((uint32_t)t);              // na hraně sekundy = přesnost ~ms
-  }
-
   struct tm lt;
   localtime_r(&t, &lt);
   uint16_t mod = lt.tm_hour * 60 + lt.tm_min;
@@ -2202,7 +2305,7 @@ void onSecond(time_t t) {
   // pokud chybí NTP, každou hodinu se srovnej s RTC (DS3231 je přesnější než krystal ESP)
   uint32_t ms = millis();
   bool ntpRecent = lastNtpEpoch && (uint32_t)t - lastNtpEpoch < 3 * 3600UL;
-  if (rtcValid && !ntpRecent && ms - lastRtcAlignMs > 3600000UL) startRtcAlign();
+  if (rtcValid && !rtcWritePending && !ntpRecent && ms - lastRtcAlignMs > 3600000UL) startRtcAlign();
 
   if (rtcOk && ms - lastTempMs > 60000) {
     lastTempMs = ms;
@@ -2234,7 +2337,10 @@ void setup() {
   { CfgLock l; cur = cfg; }
   hvApplied = 0;
   setPwrPin(cur.pinPwr, cur.pwrHigh);      // VN vypnutý
-  disp::pulseUs = cur.srPulse; disp::blankOe = cur.srBlank;
+  disp::setTiming(cur);
+  gPwmFreq = cur.pwmFreq; gPwmBits = pwmBitsFor(gPwmFreq);
+  gHvFreq  = cur.hvFreq;  gHvBits  = pwmBitsFor(gHvFreq);
+  gMinOn   = cur.minOnUs;
   pwmInit();
   applyBrightness(0);                      // jas 0 dřív, než se PWM připojí na OE
   applyDisplayCfg(cur);
@@ -2273,6 +2379,12 @@ void loop() {
 
   struct timeval tv;
   gettimeofday(&tv, nullptr);
+  // Po skoku času počkej na skutečnou hranu, i když se změnila celá sekunda.
+  if (rtcWritePending && !ntpEvent && !reqSetTime &&
+      rtcEdgeReady(lastSyncEpoch, tv.tv_sec, tv.tv_usec)) {
+    rtcWritePending = false;
+    writeRtcNow((uint32_t)tv.tv_sec);
+  }
   if (tv.tv_sec != lastSecond) {
     lastSecond = tv.tv_sec;
     if (timeIsValid()) onSecond(tv.tv_sec);

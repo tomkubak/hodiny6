@@ -42,8 +42,10 @@ a volitelně z obvodu RTC DS3231.
 - **Wi-Fi s návratem** – když domácí síť nejde, hodiny vytvoří vlastní síť `hodiny`
   (captive portál – stránka se v telefonu otevře sama).
 - **Jas a noční režim** – jas přes PWM, **nejvyšší jas** (ochrana digitronů – posuvník se pohybuje jen
-  do zvolené hranice), noční jas nebo úplné vypnutí VN zdroje. Pokusně i nastavitelná frekvence PWM
-  a stmívání přes pin VN zdroje (Stavba a oživení desky → Experimentální).
+  do zvolené hranice), noční jas nebo úplné vypnutí VN zdroje.
+- **Ladění signálů** – časy přenosu do driverů, pulz STR, obnova snímku, frekvence PWM 30 Hz – 20 kHz
+  a nejkratší rozsvícení, vše za chodu a s kreslenými průběhy (viz [Signály](#signály)).
+  Pokusně i stmívání přes pin VN zdroje.
 - **Ochrana katod** – 10 efektů protočení číslic (každou minutu / 10 min / hodinu)
   a denní hloubkové čištění. Náhodný efekt vybírá jen efekty, při kterých digitrony nezhasínají.
 - **Datum** – v sekundách 30–33 volitelně DD MM RR.
@@ -86,7 +88,7 @@ Nastavení i Wi-Fi zůstanou.
 
 1. Hodiny po startu vytvoří otevřenou Wi-Fi **`hodiny`**. Připoj se k ní telefonem,
    stránka se otevře sama (jinak `http://192.168.4.1`).
-2. V kartě **WiFi** vyber domácí síť a zadej heslo. Hodiny se restartují a připojí.
+2. Na stránce **Wi-Fi** vyber domácí síť a zadej heslo. Hodiny se restartují a připojí.
 3. Po připojení ukážou na digitronech svou IP adresu (nejdřív 1. a 2. číslo, pak 3. a 4.,
    každé číslo zarovnané doprava na trojici digitronů). Stránka pak běží na
    `http://hodiny.local` nebo na té IP adrese.
@@ -99,7 +101,7 @@ deskou nastavíš za pár minut – nastavení se z hotových hodin zkopíruje s
 **A) Jednou: záloha z hotových hodin**
 
 1. Otevři stránku hotových hodin (např. `http://hodiny.local`).
-2. **Systém → Záloha a kopírování do dalších hodin → Stáhnout zálohu.**
+2. **Systém → Záloha nastavení → Stáhnout zálohu.**
 3. Do telefonu/počítače se uloží soubor `hodiny-<název>-<datum>.json`. Ten si schovej – je to „vzor“
    pro všechny další hodiny. Hesla v něm nejsou.
 
@@ -108,20 +110,20 @@ deskou nastavíš za pár minut – nastavení se z hotových hodin zkopíruje s
 1. **Nahraj firmware přes USB** – soubor `_full.bin` na adresu `0x0` (viz [První nahrání přes USB](#první-nahrání-přes-usb)).
 2. **Připoj se telefonem k Wi-Fi `hodiny`** (otevřená, bez hesla). Stránka se otevře sama,
    jinak zadej `http://192.168.4.1`.
-3. **Systém → Záloha a kopírování → vyber soubor se zálohou → Nahrát zálohu do těchto hodin**, potvrď.
-   Hodiny hned převezmou zapojení, mapování i jas. Políčko „přepsat i název v síti“ nech **nezaškrtnuté**.
-4. **WiFi → Pokročilé → Název zařízení:** dej hodinám vlastní jméno (`hodiny1`, `hodiny2`, …) a ulož.
+3. **Systém → Záloha nastavení → Obnovit ze souboru → Nahrát zálohu do hodin**, potvrď.
+   Hodiny hned převezmou zapojení, mapování, signály i jas. Volbu „Přepsat i název v síti“ nech **vypnutou**.
+4. **Wi-Fi → Název v síti:** dej hodinám vlastní jméno (`hodiny1`, `hodiny2`, …) a ulož.
    Dvoje hodiny se stejným jménem se v síti hádají.
-5. **WiFi:** vyber domácí síť, zadej heslo, *Uložit a restartovat*.
+5. **Wi-Fi:** vyber domácí síť, zadej heslo, *Připojit a restartovat*.
 6. Hodiny se připojí a ukážou svou IP adresu. Stránka pak běží na `http://<jméno>.local`.
-7. **Kontrola:** **Stavba a oživení desky → Test digitronů → Všechny číslice 0–9** – na všech digitronech
+7. **Kontrola:** **Systém → Zapojení a test digitronů → Test digitronů → Všechny číslice** – na všech digitronech
    musí jít 0 až 9 popořadě. Pak *Ukončit test*.
 
 Hotovo. Hodiny dělej po jedněch – dokud nemají vlastní jméno, všechny vysílají stejnou síť `hodiny`.
 
 ## Výchozí nastavení
 
-Platí po prvním nahrání `_full.bin` i po továrním nastavení (fw 2.11.1):
+Platí po prvním nahrání `_full.bin` i po továrním nastavení (fw 2.12.0):
 
 | Oblast | Výchozí hodnota |
 |---|---|
@@ -134,7 +136,8 @@ Platí po prvním nahrání `_full.bin` i po továrním nastavení (fw 2.11.1):
 | Noční režim | vypnutý (po zapnutí 23:00–6:00, jas 10 %, VN zůstává zapnutý) |
 | Rychlé protočení číslic | každou minutu, náhodný efekt |
 | Denní hloubkové čištění | zapnuté, začátek ve 3 h, délka 5 min |
-| Přenos do registrů | délka hodinového pulzu 8 µs, zhasnout během přenosu zapnuto |
+| Přenos do driverů | data před CLK 1 µs, pulz CLK 8 µs, data po CLK 2 µs, pulz STR 10 µs, zhasnout během přenosu zapnuto (pauza 20 µs), obnova 1× za s |
+| Nejkratší rozsvícení | 0 = neomezovat |
 | Vysílací výkon Wi-Fi | 15 dBm |
 | RTC DS3231 | zapnuté |
 | Heslo pro aktualizace | žádné |
@@ -151,11 +154,11 @@ Výchozí zapojení (platí i po továrním nastavení):
 | CLK | 1 | přes invertující tranzistor |
 | DIN | 3 | vstup prvního driveru |
 | OE (jas) | 0 | PWM, přes invertující tranzistor |
-| STR (latch) | 2 | aktivní v HIGH (volitelný, jde i „nezapojeno“) |
+| STR (strobe) | 2 | aktivní v HIGH, přes invertující tranzistor (volitelný, jde i „nezapojeno“) |
 | VN zdroj | 4 | SHDN step-upu 12V-220V (žlutý drát), zapnutý při LOW |
 | RTC SDA / SCL | 8 / 9 | DS3231 (pevné; bez RTC volné pro displej) |
 
-Piny displeje i VN zdroje jdou změnit v kartě **Stavba a oživení desky → Zapojení pinů** (GPIO 0–7, 10, 20, 21; bez RTC i 8 a 9).
+Piny displeje i VN zdroje jdou změnit v **Systém → Zapojení a test digitronů → Piny ESP** (GPIO 0–7, 10, 20, 21; bez RTC i 8 a 9).
 Pin VN zdroje průvodce hledáním zapojení nikdy nezkouší.
 
 ### Drivery HV5222
@@ -164,22 +167,43 @@ Pin VN zdroje průvodce hledáním zapojení nikdy nezkouší.
 - **Do série** – DIN → 1. driver → jeho DOUT → DIN 2. driveru; posílá se 64 bitů.
   Volba *První driver za ESP řídí* určuje, který driver je blíž k ESP
   (když ukazují digitrony 456123 místo 123456, přepni ji).
-- **STR** – když je zapojený, bity se nasunou a jeden pulz je převezme na výstupy najednou
-  (nic neproblikne). Polarita *STR aktivní v HIGH / LOW* podle toho, jestli vede přes tranzistor.
+- **STR** – HV5222 nemá latch. Podle [datasheetu](https://datasheetq.com/pdf-view/HV5222-SUTEX.pdf) STR v LOW
+  na driveru sepne **všechny výstupy** bez ohledu na OE, takže pulz po přenosu na okamžik rozsvítí všechny
+  číslice. Doporučené nastavení je **Pulz STR = 0** (jen drží klidovou úroveň) a zapnuté *Zhasnout během přenosu*.
+  Polarita *STR aktivní v HIGH / LOW* podle toho, jestli vede přes tranzistor.
+
+### Signály
+
+Stránka **Signály** mění přenos i spínání za chodu – posouvej a sleduj digitrony. Ukazuje průběhy na pinech ESP
+a délku snímku změřenou v hodinách.
+
+| Volba | Rozsah | K čemu |
+|---|---|---|
+| Pulz CLK | 1–200 µs | když se číslice trhají, prodloužit; musí pokrýt pomalou hranu tranzistorového převodníku |
+| Data před CLK / po CLK | 0–50 µs | setup a hold na DIN |
+| Pulz STR | 0–200 µs | 0 = nepulzovat (viz výše) |
+| Zhasnout během přenosu, pauza po zhasnutí | 0–1000 µs | skryje probliknutí při posouvání bitů |
+| Obnova snímku | jen při změně až 10× za s | opraví číslici rozhozenou rušením |
+| Poslat každý snímek | 1–3× | |
+| Frekvence PWM přes OE | 30 Hz – 20 kHz | při vyšší jsou pulzy kratší a při nízkém jasu nemusí číslice zapálit |
+| Frekvence PWM přes VN zdroj | 50–5000 Hz | pokusné stmívání pinem SHDN |
+| Nejkratší rozsvícení | 0–1000 µs | aby zapálily i při nízkém jasu; nejvyšší jas nikdy nepřekročí |
+
+Rozlišení PWM se dopočítá samo (10–13 bitů podle frekvence).
 
 ### Test digitronů
 
-**Stavba a oživení desky → Test digitronů**:
+**Systém → Zapojení a test digitronů → Test digitronů**:
 
-- **Všechny číslice 0–9** – všechny digitrony ukazují postupně stejnou číslici.
+- **Všechny číslice** – všechny digitrony ukazují postupně stejnou číslici.
 - **Výstupy driverů** – svítí vždy jen jeden výstup HV5222 (0–31 driver digitronů 1–3, 32–63 driver 4–6).
-  Stránka ukáže číslo výstupu a kterou číslici na něm firmware čeká – tak se najde, kam který výstup vede.
+  Stránka ukáže číslo výstupu a kterou číslici na něm čeká podle mapování – tak se najde, kam který výstup vede.
 
 Pauza / Zpět / Další jde i ručně, test sám skončí po 30 minutách.
 
 ### Mapování výstupů a dvojtečky
 
-**Stavba a oživení desky → Mapování výstupů na digitrony a dvojtečky** – tabulka 6 digitronů × 10 číslic. Do každého políčka
+**Systém → Zapojení a test digitronů → Mapování výstupů** – tabulka 6 digitronů × 10 číslic. Do každého políčka
 se zadá výstup HV5222 (0–31 první driver, 32–63 druhý, prázdné = nezapojeno). Kliknutím do políčka se ten
 výstup hned rozsvítí, výstup použitý víckrát je červeně. Pod tabulkou jsou výstupy dvou dvojteček
 (HH:MM a MM:SS) a jejich režim, a tlačítka 0–63 pro rozsvícení libovolného výstupu.
@@ -189,7 +213,7 @@ Záloha a kopírování nastavení do dalších hodin – viz [Výroba dalších
 
 ### Průvodce „Hledat zapojení“
 
-Když nevíš, na kterých pinech co je: **Stavba a oživení desky → Hledat zapojení automaticky**. Hodiny postupně zkoušejí
+Když nevíš, na kterých pinech co je: **Systém → Zapojení a test digitronů → Najít zapojení automaticky**. Hodiny postupně zkoušejí
 piny a ty u každého kroku stiskneš tlačítko, jakmile se na digitronech něco stane:
 
 1. **CLK** – rozsvítí se nějaké číslice,
@@ -198,7 +222,8 @@ piny a ty u každého kroku stiskneš tlačítko, jakmile se na digitronech něc
 4. **OE** – displej bliká.
 
 **Hledat STR** (až když CLK, DIN a OE fungují) zkouší každý pin s oběma polaritami: dokud displej
-bliká, není to ono; správný STR = 1 2 3 4 5 6 svítí klidně.
+bliká, není to ono; správný STR = 1 2 3 4 5 6 svítí klidně. Tento krok počítá s driverem s latchem –
+u HV5222 nejspíš STR nenajde, pin nastav ručně.
 
 Během hledání jsou vybrané piny výstupy – odškrtni ty, na kterých je zapojené něco jiného.
 Průvodce počítá s invertujícími tranzistory na CLK, DIN i OE.
@@ -217,11 +242,15 @@ Ověřeno s Arduino core 2.0.17 (platform espressif32 6.x), ESPAsyncWebServer 3.
 ElegantOTA 3.1.7, RTClib 2.1.4. Na Macu s Apple Silicon potřebuje toolchain Rosettu
 (`softwareupdate --install-rosetta`).
 
-Zdrojáky: `src/main.cpp` (firmware), `src/web_ui.h` (webová stránka), `src/icons.h` (ikony).
+Zdrojáky: `src/main.cpp` (firmware), `src/beta_checks.h` (výpočty a kontroly hodnot), `src/web_ui.h` (webová stránka),
+`src/icons.h` (ikony). Test výpočtů na počítači: `c++ -std=c++17 tests/settings_clock.cpp -o /tmp/t && /tmp/t`.
 
 ## API
 
 Stránka používá jednoduché JSON API – `GET /api/status`, `GET/POST /api/config`, `POST /api/settime`,
 `/api/ntpsync`, `/api/clean`, `/api/test`, `/api/pinscan`, `/api/wifi`, `GET /api/scan`, `/api/restart`, `/api/factory`.
 Mapování je v `/api/config` jako `omap` (60 čísel: digitron 1 číslice 0–9, digitron 2 …, −1 = nezapojeno),
-dvojtečky `col1`, `col2`, `colmode` (0 vyp., 1 svítí, 2 bliká), nejvyšší jas `maxbright` (1–100 %); `POST /api/test` s `cmd=out&idx=N` rozsvítí výstup N.
+dvojtečky `col1`, `col2`, `colmode` (0 vyp., 1 svítí, 2 bliká), nejvyšší jas `maxbright` (1–100 %).
+Signály: `srsetup`, `srpulse`, `srhold`, `srstr`, `srwait` (µs), `srrefr` (ms), `srrep`, `srblank`, `pwmfreq`, `hvfreq` (Hz),
+`minon` (µs), `dimmode` (0 OE, 1 VN); hodnota mimo rozsah vrátí 400 a nic nezmění. Ve stavu je `tx` (délka a počet
+přenosů) a `pwm` (frekvence, bity, svícení v µs). `POST /api/test` s `cmd=out&idx=N` rozsvítí výstup N.
